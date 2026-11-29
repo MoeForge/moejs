@@ -51,6 +51,12 @@ type RealmOptions struct {
 	// be changed later with Realm.SetTimeZone.
 	TimeZone *time.Location
 
+	// Clock is the clock of Date and Intl: Date.now(), new Date(), Date()
+	// called as a function, and an Intl.DateTimeFormat's format and
+	// formatToParts given an undefined time. nil means time.Now. It can be
+	// changed later with Realm.SetNow.
+	Clock func() time.Time
+
 	// MaxDynamicSource is the length in bytes of the longest source text the
 	// realm compiles at run time, in the UTF-8 the compiler parses: the
 	// string of an eval, the parameters and body of a Function,
@@ -331,6 +337,7 @@ func NewRealmWith(opts RealmOptions) *Realm {
 		r.boot = nil
 	}
 	r.SetTimeZone(opts.TimeZone)
+	r.SetNow(opts.Clock)
 	r.SetMaxDynamicSource(opts.MaxDynamicSource)
 	r.SetDynamicCodeDisabled(opts.DisableDynamicCode)
 	r.SetMemoryLimit(opts.MemoryLimit)

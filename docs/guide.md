@@ -1832,12 +1832,19 @@ other legacy static properties read the runtime's own last match.
 the builtins, for hosts whose plugins patch them. Creating such a runtime
 costs about 25 times as much.
 
-### Time zone per runtime
+### Time zone and clock per runtime
 
 `Options.TimeZone` sets the local time zone of `Date`, which is also the
 default time zone of `Intl.DateTimeFormat`. nil means `time.Local`.
 `Options.Locale` sets the default locale of `Intl` ("Default locale"
 below).
+
+`Options.Clock` sets the runtime's clock, read by `Date.now()`, `new
+Date()`, `Date()` called as a function, and `Intl.DateTimeFormat`'s
+`format` and `formatToParts` given an undefined time. nil means
+`time.Now`. A constant function makes a runtime deterministic, so
+replaying an edit log gives the same results, and a host can advance a
+clock of its own between calls. `Realm.SetNow` changes it later.
 
 ## Intl
 
