@@ -59,3 +59,71 @@ export function iso(d) { return d.toISOString(); }
 	require.NoError(t, err)
 	assert.Same(t, time.Local, d.(time.Time).Location())
 }
+
+// TestClockOption checks that Options.Clock is the clock of the engine's
+// current-time reads, with shared and mutable intrinsics: Date.now(), new
+// Date(), Date() as a function, and Intl.DateTimeFormat's format and
+// formatToParts when their argument is undefined. The clock is read on each
+// call, so a host can advance it, and each runtime keeps its own clock. nil
+// means time.Now.
+func TestClockOption(t *testing.T) {
+	mod, err := moejs.Compile("clock.js", `
+const fmt = new Intl.DateTimeFormat("en-US", {
+	hour: "numeric", minute: "numeric", second: "numeric", hour12: false, timeZone: "UTC",
+});
+export function read() {
+	const parts = fmt.formatToParts()
+		.filter((p) => p.type === "hour" || p.type === "minute" || p.type === "second")
+		.map((p) => p.value);
+	return [Date.now(), new Date().getTime(), Date(), fmt.format(), parts];
+}
+`)
+	require.NoError(t, err)
+	fixed := time.Unix(1700000000, 0).UTC()
+	for _, mutable := range []bool{false, true} {
+		now := fixed
+		rt := moejs.NewRuntime(moejs.Options{MutableIntrinsics: mutable, TimeZone: time.UTC, Clock: func() time.Time { return now }})
+		require.NoError(t, rt.Load(mod))
+		read := func() []any {
+			t.Helper()
+			v, err := rt.Call(mustHook(t, mod, "read"))
+			require.NoError(t, err)
+			out, err := rt.ToGo(v)
+			require.NoError(t, err)
+			return out.([]any)
+		}
+		assert.Equal(t, []any{
+			fixed.UnixMilli(), fixed.UnixMilli(),
+			"Tue Nov 14 2023 22:13:20 GMT+0000 (UTC)",
+			"22:13:20", []any{"22", "13", "20"},
+		}, read())
+		now = fixed.Add(90 * time.Second)
+		got := read()
+		assert.Equal(t, fixed.UnixMilli()+90_000, got[0])
+		assert.Equal(t, "Tue Nov 14 2023 22:14:50 GMT+0000 (UTC)", got[2])
+		assert.Equal(t, "22:14:50", got[3])
+		assert.Equal(t, []any{"22", "14", "50"}, got[4])
+	}
+
+	// The Date intrinsic is shared, the clock is not.
+	rt := moejs.NewRuntime(moejs.Options{Clock: func() time.Time { return fixed.Add(time.Hour) }})
+	require.NoError(t, rt.Load(mod))
+	v, err := rt.Call(mustHook(t, mod, "read"))
+	require.NoError(t, err)
+	out, err := rt.ToGo(v)
+	require.NoError(t, err)
+	got := out.([]any)
+	assert.Equal(t, fixed.UnixMilli()+3_600_000, got[0])
+	assert.Equal(t, fixed.UnixMilli()+3_600_000, got[1])
+	assert.Equal(t, "23:13:20", got[3])
+	assert.Equal(t, []any{"23", "13", "20"}, got[4])
+
+	// nil is the live clock.
+	rt = moejs.NewRuntime(moejs.Options{})
+	require.NoError(t, rt.Load(mod))
+	v, err = rt.Call(mustHook(t, mod, "read"))
+	require.NoError(t, err)
+	out, err = rt.ToGo(v)
+	require.NoError(t, err)
+	assert.InDelta(t, float64(time.Now().UnixMilli()), float64(out.([]any)[0].(int64)), 60_000)
+}

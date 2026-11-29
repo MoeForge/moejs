@@ -214,8 +214,10 @@ type realmHost struct {
 	roots *liveRoots
 }
 
-// SetNow sets the clock used by Date.now() and new Date(); nil restores
-// time.Now. Hosts freeze or offset time with it.
+// SetNow sets the clock of Date and Intl: Date.now(), new Date(), Date()
+// called as a function, and an Intl.DateTimeFormat's format and
+// formatToParts given an undefined time. nil restores time.Now. Hosts
+// freeze or offset time with it.
 func (r *Realm) SetNow(now func() time.Time) {
 	if r.host == nil {
 		if now == nil {
