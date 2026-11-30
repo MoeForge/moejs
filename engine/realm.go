@@ -303,6 +303,9 @@ type lazyShapes struct {
 	pendingDesc *Shape      // objects whose descriptors are pending (pendingDescs)
 	forIn       *forInCache // for-in key arrays by shape (interp_ops.go)
 	forInMisses uint32      // loops forInSlot saw before forIn exists (interp_ops.go)
+	// deletedColdGlobals has a bit for each late coldGlobalKeys binding
+	// removed by DeleteGlobal before installation (host_global.go).
+	deletedColdGlobals uint32
 	// globalRebuilds counts the shape-mode rebuilds of the global object
 	// (removeNamed), kept off its aux (Object.aux).
 	globalRebuilds uint8

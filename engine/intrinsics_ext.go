@@ -144,6 +144,12 @@ func (r *Realm) bindGlobal(name *String, v Value) {
 			r.coldGlobals &^= 1 << i
 		}
 	}
+	if r.lazy != nil && r.lazy.shapes != nil && r.lazy.shapes.deletedColdGlobals != 0 {
+		if i := coldGlobalSlotOf(StringKey(name)); i >= 0 && r.lazy.shapes.deletedColdGlobals&(1<<i) != 0 {
+			r.lazy.shapes.deletedColdGlobals &^= 1 << i
+			return
+		}
+	}
 	r.Global.DefineOwnDataFast(r, StringKey(name), v, attrs)
 }
 

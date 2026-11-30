@@ -164,7 +164,22 @@ func (r *Realm) ensureLate(key PropertyKey) {
 func (r *Realm) lateAt(i int) {
 	if r.coldGlobals&(1<<i) != 0 {
 		r.defineColdGlobal(i)
+		return
 	}
+	if r.lazy != nil && r.lazy.shapes != nil && r.lazy.shapes.deletedColdGlobals&(1<<i) != 0 {
+		r.installDeletedLate(i)
+	}
+}
+
+// coldGlobalSlotOf returns the index of key in coldGlobalKeys, or -1.
+func coldGlobalSlotOf(key PropertyKey) int {
+	if !key.IsString() {
+		return -1
+	}
+	if a := int(key.String().atom); a < len(coldGlobalSlot) {
+		return int(coldGlobalSlot[a])
+	}
+	return -1
 }
 
 // coldGlobalCells returns the shape of the template's global object before
@@ -186,13 +201,8 @@ func (r *Realm) coldGlobalCells() (*Shape, [len(coldGlobalKeys)]propCell) {
 // coldGlobalIndex returns the index of key in coldGlobalKeys if the global
 // object has yet to define it, -1 otherwise.
 func (r *Realm) coldGlobalIndex(key PropertyKey) int {
-	if !key.IsString() {
-		return -1
-	}
-	if a := int(key.String().atom); a < len(coldGlobalSlot) {
-		if i := coldGlobalSlot[a]; i >= 0 && r.coldGlobals&(1<<i) != 0 {
-			return int(i)
-		}
+	if i := coldGlobalSlotOf(key); i >= 0 && r.coldGlobals&(1<<i) != 0 {
+		return i
 	}
 	return -1
 }
@@ -245,6 +255,30 @@ func (r *Realm) defineColdGlobal(i int) {
 	}
 	if r.sharedIntrinsics {
 		g.addNamed(r, coldGlobalKeys[i], cell)
+	}
+}
+
+// installDeletedLate installs the intrinsics of late group i after its global
+// binding was removed by DeleteGlobal, without re-exposing the deleted binding.
+func (r *Realm) installDeletedLate(i int) {
+	if r.sharedIntrinsics {
+		if lateCells[i].Load() == nil {
+			buildLateGroup(i)
+		}
+		r.Intrinsics = sharedIntr.Load()
+		r.lazy.shapes.deletedColdGlobals &^= 1 << i
+		return
+	}
+	coldGlobalLate[i](r)
+	if r.lazy.shapes.deletedColdGlobals&(1<<i) != 0 {
+		panic("engine: a late installer must bind its key")
+	}
+	if r.coldGlobals == 0 {
+		g := r.Global
+		if lp, ok := extDataOk(g, kindLazyProps); !ok || len(lp.defs) == 0 {
+			g.flags &^= flagHasLazy
+			g.clearPayload()
+		}
 	}
 }
 
