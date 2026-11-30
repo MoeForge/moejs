@@ -1098,6 +1098,14 @@ the loop; `Runtime.Interrupt` alone leaves a sleeping loop asleep until its
 next timer. The interrupt stays pending, so the host calls `ClearInterrupt`
 before it runs the loop again.
 
+With `Options.TaskTimeout` set to a positive duration, each timer callback,
+immediate callback or posted task (including the jobs that drain before it
+returns) gets its own deadline. Exceeding it interrupts the runtime with
+`ErrTaskTimeout` (recoverable through `errors.Is(err, eventloop.ErrTaskTimeout)`).
+Host functions called on the loop goroutine can read `Loop.TaskContext()` to
+share the active task's deadline instead of starting a fresh budget; it returns
+`nil` outside a callback or posted task (or when `TaskTimeout <= 0`).
+
 A panic in a host task (the functions of `RunOnLoop`, `Post`, `done` and
 `settle`, `OnError`, `OnIdle` or `OnWake`) is not recovered. It unwinds
 through `Run`, and ends the program for a loop started with `Start`. The
@@ -1114,9 +1122,13 @@ A rejection that no handler catches is the host's business, through
 to end. It returns what ended that run, as `Run` would: `nil`, the error
 that stopped it, the `*InterruptedError` of an interrupt or
 `ErrTerminated`. That is how a host learns of an error that stopped a loop
-started with `Start`. `StopNoWait` does not wait, so a callback on the loop
+started with `Start`. When `Options.OnStop` is set on a loop started with
+`Start`, it runs on the loop goroutine with that same final error after
+scratch memory is released and before `Stop` or `Terminate` returns, allowing
+loop-owned resources to be torn down synchronously on the owner goroutine.
+`StopNoWait` does not wait, so a callback on the loop
 can call it. `Stop` and `Terminate` must not be called on the loop, which
-includes the function passed to `Run`, because they would wait for
+includes the function passed to `Run` and `OnStop`, because they would wait for
 themselves.
 
 When `Run` returns or the loop stops, the runtime is the host's again. What

@@ -176,6 +176,7 @@
 package eventloop
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -205,6 +206,15 @@ type Options struct {
 	// a Node.js process. An interrupt always stops the loop and is never
 	// passed to OnError.
 	OnError func(err error)
+	// TaskTimeout bounds each timer callback, immediate callback, or posted
+	// task (RunOnLoop, Hold's done, NewPromise's settle), including the
+	// microtask jobs that drain before it returns. When positive and
+	// exceeded, the loop interrupts the runtime with ErrTaskTimeout.
+	TaskTimeout time.Duration
+	// OnStop, for a loop started with Start, is called on the loop goroutine
+	// with the error that ended the run after scratch memory is released and
+	// before Stop or Terminate returns. It must not call Stop or Terminate.
+	OnStop func(err error)
 	// ResetMemoryPerTask resets the budget of the runtime's MemoryLimit
 	// before each callback and task (Runtime.ResetAllocation), as before:
 	// the limit then bounds what one macrotask allocates, not what the
@@ -232,20 +242,26 @@ type Options struct {
 	OnWake func() error
 }
 
+// ErrTaskTimeout is the interrupt reason when a callback or posted task
+// exceeds Options.TaskTimeout.
+var ErrTaskTimeout = errors.New("eventloop: task timed out")
+
 // Loop is an event loop that owns one Runtime while it runs. Its methods
-// may be called from any goroutine, except NewPromise, which a host
-// function calls on the loop, and Stop and Terminate, which must not be
-// called on the loop: they wait for it. On the loop means from Run's fn, a
-// callback, a task, a host function JavaScript calls there, OnError,
-// OnIdle or OnWake. A runtime has at most one Loop.
+// may be called from any goroutine, except NewPromise and TaskContext, which
+// a host function calls on the loop, and Stop and Terminate, which must not
+// be called on the loop: they wait for it. On the loop means from Run's fn,
+// a callback, a task, a host function JavaScript calls there, OnError,
+// OnIdle, OnWake or OnStop. A runtime has at most one Loop.
 type Loop struct {
 	// The fields the loop reads for every callback and task, and the
 	// hooks, never written after New, come first; the mutex, which
 	// goroutines posting tasks write all the time, starts at least a cache
 	// line after them (pad), so that it does not share one with them
 	// wherever the Loop lands.
-	rt      *moejs.Runtime
-	onError func(error)
+	rt          *moejs.Runtime
+	onError     func(error)
+	onStop      func(error)
+	taskTimeout time.Duration
 	// onIdle and onWake are Options.OnIdle and Options.OnWake, which wait
 	// reads where the loop would block.
 	onIdle func()
@@ -263,6 +279,9 @@ type Loop struct {
 	// err is the error that stops the running loop. Only the goroutine
 	// running the loop reads and writes it, after enter reset it.
 	err error
+	// taskContext is the active macrotask's deadline context while
+	// TaskTimeout is positive. Only the loop goroutine reads and writes it.
+	taskContext context.Context
 
 	// reg is the loop's registration of its roots with the runtime, made
 	// once the runtime has a memory limit (register) and removed once
@@ -315,7 +334,17 @@ type run struct {
 // setInterval, clearInterval, setImmediate and clearImmediate as globals
 // of rt, as the package documentation describes. The error is SetGlobal's.
 func New(rt *moejs.Runtime, opts Options) (*Loop, error) {
-	l := &Loop{rt: rt, onError: opts.OnError, resetPerTask: opts.ResetMemoryPerTask, epoch: time.Now(), wake: make(chan struct{}, 1), onIdle: opts.OnIdle, onWake: opts.OnWake}
+	l := &Loop{
+		rt:           rt,
+		onError:      opts.OnError,
+		onStop:       opts.OnStop,
+		taskTimeout:  opts.TaskTimeout,
+		resetPerTask: opts.ResetMemoryPerTask,
+		epoch:        time.Now(),
+		wake:         make(chan struct{}, 1),
+		onIdle:       opts.OnIdle,
+		onWake:       opts.OnWake,
+	}
 	if err := l.install(); err != nil {
 		return nil, err
 	}
@@ -387,6 +416,14 @@ func (l *Loop) Start() error {
 		defer func() { l.exit(err) }()
 		err = l.loop()
 		l.rt.Realm().ReleaseScratch()
+		l.mu.Lock()
+		if l.terminated {
+			err = ErrTerminated
+		}
+		l.mu.Unlock()
+		if l.onStop != nil {
+			l.onStop(err)
+		}
 	}()
 	return nil
 }
@@ -869,7 +906,7 @@ func (l *Loop) runTasks() bool {
 		task := batch[i]
 		batch[i] = nil
 		i++
-		if l.fail(task(l.rt)) {
+		if l.fail(l.runTask(func() error { return task(l.rt) })) {
 			return true
 		}
 	}
@@ -933,8 +970,42 @@ func (l *Loop) runImmediates() bool {
 
 // call calls a callback.
 func (l *Loop) call(fn, this moejs.Value, args []moejs.Value) error {
-	_, err := l.rt.CallFunction(fn, this, args...)
-	return err
+	return l.runTask(func() error {
+		_, err := l.rt.CallFunction(fn, this, args...)
+		return err
+	})
+}
+
+// TaskContext returns the current macrotask's cancellation context when
+// Options.TaskTimeout is positive. It is valid only on the loop goroutine,
+// and nil outside a callback or posted task (or when TaskTimeout <= 0).
+// Host functions called on the loop can share this deadline instead of
+// starting a fresh budget.
+func (l *Loop) TaskContext() context.Context { return l.taskContext }
+
+func (l *Loop) runTask(fn func() error) error {
+	if l.taskTimeout <= 0 {
+		return fn()
+	}
+	deadline := time.Now().Add(l.taskTimeout)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	l.taskContext = ctx
+	defer func() {
+		cancel()
+		l.taskContext = nil
+	}()
+	done := make(chan struct{})
+	timer := time.AfterFunc(time.Until(deadline), func() {
+		l.Interrupt(ErrTaskTimeout)
+		close(done)
+	})
+	defer func() {
+		// Join an already-fired interrupt before the runtime can be reused.
+		if !timer.Stop() {
+			<-done
+		}
+	}()
+	return fn()
 }
 
 // budget prepares the budget of the runtime's memory limit for the next
