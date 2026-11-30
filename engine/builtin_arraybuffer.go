@@ -80,9 +80,11 @@ const maxBufferLength = 1<<31 - 1
 // [[ArrayBufferMaxByteLength]], -1 for a fixed-length buffer. A detached
 // buffer has no data; every access checks detached.
 type arrayBuffer struct {
-	data     []byte
-	max      int
-	detached bool
+	data                []byte
+	max                 int
+	detached            bool
+	detachKey           *ArrayBufferDetachKey
+	externallyAccounted bool
 }
 
 func (b *arrayBuffer) resizable() bool { return b.max >= 0 }
@@ -183,12 +185,24 @@ func thisBuffer(r *Realm, this Value, class Class, method string) (*arrayBuffer,
 	return nil, r.TypeError("Method %s called on incompatible receiver %s", method, r.DisplayString(this))
 }
 
+// ArrayBufferDetachKey permits only the owning host to detach a buffer.
+type ArrayBufferDetachKey struct{ reserved byte }
+
 // DetachArrayBuffer implements DetachArrayBuffer(v) for a host: v must be
 // an ArrayBuffer (not a SharedArrayBuffer). Its data is released and every
 // view over it becomes out of bounds.
 func (r *Realm) DetachArrayBuffer(v Value) error {
+	return r.DetachArrayBufferWithKey(v, nil)
+}
+
+// DetachArrayBufferWithKey detaches a host buffer only with its original key.
+// It must be called on the realm's owner goroutine.
+func (r *Realm) DetachArrayBufferWithKey(v Value, key *ArrayBufferDetachKey) error {
 	if v.IsObject() && v.AsObject().class == ClassArrayBuffer {
 		if b, ok := extDataOk(v.AsObject(), kindArrayBuffer); ok {
+			if b.detachKey != key {
+				return r.TypeError("ArrayBuffer has a host detach key")
+			}
 			b.data, b.detached = nil, true
 			return nil
 		}
@@ -210,6 +224,26 @@ func (r *Realm) NewArrayBuffer(data []byte) (*Object, error) {
 	}
 	b := r.binaryIntr()
 	return r.newBufferObject(b.ArrayBufferPrototype, ClassArrayBuffer, data[:len(data):len(data)], -1), nil
+}
+
+// ArrayBufferOptions describes host ownership of borrowed memory.
+// ExternallyAccounted is only for memory bounded by a separate host budget;
+// clones and slices allocate ordinary JavaScript memory and remain charged.
+type ArrayBufferOptions struct {
+	DetachKey           *ArrayBufferDetachKey
+	ExternallyAccounted bool
+}
+
+// NewArrayBufferWithOptions wraps host memory without copying. A DetachKey
+// prevents JavaScript transfer from detaching the buffer.
+func (r *Realm) NewArrayBufferWithOptions(data []byte, opts ArrayBufferOptions) (*Object, error) {
+	object, err := r.NewArrayBuffer(data)
+	if err == nil {
+		buffer := extDataOf(object, kindArrayBuffer)
+		buffer.detachKey = opts.DetachKey
+		buffer.externallyAccounted = opts.ExternallyAccounted
+	}
+	return object, err
 }
 
 // BufferData returns the data of an ArrayBuffer or SharedArrayBuffer, or
@@ -587,6 +621,9 @@ func (r *Realm) arrayBufferCopyAndDetach(this, newLength Value, preserveResizabi
 	}
 	if b.detached {
 		return Undefined(), r.TypeError("Cannot perform %s on a detached ArrayBuffer", method)
+	}
+	if b.detachKey != nil {
+		return Undefined(), r.TypeError("ArrayBuffer has a host detach key")
 	}
 	maxLen := int64(-1)
 	if preserveResizability && b.resizable() {
