@@ -105,8 +105,10 @@ func structuredCloneTransfer(r *Realm, opts Value) ([]*Object, error) {
 func (c *cloner) reserveTransfer(list []*Object) error {
 	r := c.r
 	for _, o := range list {
-		if _, ok := extDataOk(o, kindArrayBuffer); !ok || o.class != ClassArrayBuffer {
+		if b, ok := extDataOk(o, kindArrayBuffer); !ok || o.class != ClassArrayBuffer {
 			return r.TypeError("DataCloneError: %s could not be transferred", r.DisplayString(ObjectValue(o)))
+		} else if b.detachKey != nil {
+			return r.TypeError("DataCloneError: an ArrayBuffer with a host detach key could not be transferred")
 		}
 		if _, ok := c.memory[o]; ok {
 			return r.TypeError("DataCloneError: an ArrayBuffer is listed twice in the transfer list")
