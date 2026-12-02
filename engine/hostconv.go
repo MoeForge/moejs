@@ -88,7 +88,9 @@ const (
 // or slice lazily), and any other type encoding/json writes (a struct, a
 // pointer, a map or slice of other element types, a type with a MarshalJSON
 // or MarshalText method) converts from its json.Marshal text, parsed by
-// JSONParse: a snapshot of the value (hostconv_types.go). A channel, a
+// JSONParse: a snapshot of the value (hostconv_types.go). String-only struct
+// values with simple tags build that snapshot directly, sharing immutable
+// string contents without the JSON text (hostconv_struct.go). A channel, a
 // function that is not a NativeFunc, a complex number, an unsafe.Pointer,
 // and without a MarshalJSON or MarshalText method an error and a struct
 // none of whose fields json.Marshal writes, are an error, and so is a value

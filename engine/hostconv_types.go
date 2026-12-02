@@ -27,6 +27,8 @@ import (
 //     what JSON.parse gives for that text: struct tags, omitempty and the
 //     Marshal methods apply, a []byte inside is a base64 string, a NaN is
 //     json.Marshal's error.
+//     String-only struct values with simple tags build the same snapshot
+//     directly, sharing immutable string contents (hostconv_struct.go).
 //   - A channel, a function other than a NativeFunc, a complex number and
 //     an unsafe.Pointer stay an error, and so do, unless they have a
 //     MarshalJSON or MarshalText method, an error (json.Marshal writes most
@@ -68,6 +70,11 @@ func (r *Realm) fromGoTyped(v any, h *hostHeap) (Value, error) {
 		}
 		if st := jsonDeref(t); st.Kind() == reflect.Struct && st.NumField() > 0 && !jsonHasFields(st, 0) {
 			return Undefined(), fmt.Errorf("engine: FromGo: unsupported Go type %T (no exported fields)", v)
+		}
+		if t.Kind() == reflect.Struct {
+			if value, ok := r.fromGoStringStruct(rv); ok {
+				return value, nil
+			}
 		}
 	}
 	text, err := json.Marshal(v)
