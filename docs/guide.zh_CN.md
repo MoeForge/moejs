@@ -684,6 +684,10 @@ rt.SetGlobal("fetchJSON", moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, a
 `*InterruptedError`。`Loop.Interrupt(v)` 中断运行时并唤醒循环；单独调用 `Runtime.Interrupt` 时，睡眠中的循环要等到下一个定时器才醒。
 中断会保留，所以宿主再次运行循环之前要调用 `ClearInterrupt`。
 
+将 `Options.TaskTimeout` 设为正数后，每个定时器回调、immediate 回调或投递的任务（连同它返回前排空的微任务）都会获得独立的截止时间；
+超时后会以 `ErrTaskTimeout` 中断运行时（可通过 `errors.Is(err, eventloop.ErrTaskTimeout)` 判断）。循环 goroutine 上执行的宿主函数
+可以调用 `Loop.TaskContext()` 获取当前任务的带截止时间上下文以共享剩余预算；在回调和任务之外（或未开启 `TaskTimeout` 时）返回 `nil`。
+
 宿主任务（`RunOnLoop`、`Post`、`done` 和 `settle` 的函数，以及 `OnError`、`OnIdle` 和 `OnWake`）里的 panic 不会被恢复。它从 `Run` 向外展开；
 `Start` 启动的循环则会让程序退出。当前阶段还没运行的任务和 immediate 留在队列里，等下一次 `Run`。发生 panic 的任务本身丢失，
 settle 函数 panic 的 promise 永远不会兑现。
@@ -693,8 +697,10 @@ settle 函数 panic 的 promise 永远不会兑现。
 ### 停止和复用
 
 `Stop` 在当前回调结束后停止循环，并等到循环结束。它像 `Run` 一样返回结束这次运行的原因：`nil`、停止循环的错误、中断的
-`*InterruptedError` 或 `ErrTerminated`，宿主由此知道 `Start` 启动的循环因为什么错误停止。`StopNoWait` 不等待，所以循环上的回调可以调用它。
-`Stop` 和 `Terminate` 不能在循环上调用（传给 `Run` 的函数也算在循环上），否则会等待自己。
+`*InterruptedError` 或 `ErrTerminated`，宿主由此知道 `Start` 启动的循环因为什么错误停止。对 `Start` 启动的循环设置 `Options.OnStop`
+时，会在循环退出并释放临时缓冲后、`Stop` 或 `Terminate` 返回前，在循环 goroutine 上以同一最终错误调用该回调，方便宿主在所有权 goroutine
+上同步清理资源。`StopNoWait` 不等待，所以循环上的回调可以调用它。
+`Stop` 和 `Terminate` 不能在循环上调用（传给 `Run` 的函数和 `OnStop` 也算在循环上），否则会等待自己。
 
 `Run` 返回或循环停止后，运行时重新归宿主使用。还没运行的东西保持原样，比如 unref 状态的定时器，或者停止、错误和中断留下的一切；
 下一次 `Run` 或 `Start` 会接着运行。宿主在两次之间运行的 JavaScript（比如通过 `Call`）也可以设置新的定时器。
