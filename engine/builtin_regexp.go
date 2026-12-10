@@ -495,6 +495,30 @@ func (r *Realm) initRegExpSubject(sub *reSubject, s *String, c *compiledRegExp) 
 	unicode := c.flags.unicode
 	fp := c.fastPaths()
 	if fp.nat != nil && fp.nat.fits(f.Len()) {
+		if jitBuilt {
+			// The same reSubject as the literals below, built in place.
+			// Go makes a literal of this many fields from an unnamed
+			// 112-byte rodata template, copied through a stack temporary.
+			// The copy's cost depends on the template's address mod 64:
+			// at some phases the stack round trip's store-forward stalls
+			// raise the conditional mispredicts of natSearch, indexbytebody
+			// and the GC's mark code by 25-35 %, 2-3 % of RegExp's cycles
+			// at equal instructions. The JIT's files move the template
+			// into a bad phase. Zeroing and field stores read no template.
+			// Only with the tag: the default build keeps its code (jit_offcheck.sh).
+			*sub = reSubject{}
+			sub.s = s
+			if f.kind == strASCII {
+				sub.text = asciiBytes(f.s)
+				sub.ascii = true
+			} else {
+				sub.units = true
+				sub.wide = f.units()
+			}
+			sub.unicode = unicode
+			sub.nat = true
+			return
+		}
 		if f.kind == strASCII {
 			*sub = reSubject{s: s, text: asciiBytes(f.s), ascii: true, unicode: unicode, nat: true}
 		} else {
@@ -1269,7 +1293,9 @@ func (r *Realm) RegExpExec(rx *Object, s *String) (Value, error) {
 	}
 	var sub reSubject
 	if !d.c.simpleExec() {
-		r.initRegExpSubject(&sub, s, d.c)
+		if !jitBuilt || !jitRegExpSubject(&sub, s, d.c) {
+			r.initRegExpSubject(&sub, s, d.c)
+		}
 	}
 	m, err := r.regexpBuiltinExec(rx, d, s, &sub)
 	if err != nil {
@@ -1333,7 +1359,9 @@ func regexpProtoTest(r *Realm, this Value, args []Value) (Value, error) {
 	}
 	var sub reSubject
 	if !d.c.simpleExec() {
-		r.initRegExpSubject(&sub, s, d.c)
+		if !jitBuilt || !jitRegExpSubject(&sub, s, d.c) {
+			r.initRegExpSubject(&sub, s, d.c)
+		}
 	}
 	m, err := r.regexpBuiltinExec(rx, d, s, &sub)
 	if err != nil {
@@ -1351,7 +1379,9 @@ func (r *Realm) matchesFrom0(c *compiledRegExp, s *String) (bool, error) {
 		return ok, nil
 	}
 	var sub reSubject
-	r.initRegExpSubject(&sub, s, c)
+	if !jitBuilt || !jitRegExpSubject(&sub, s, c) {
+		r.initRegExpSubject(&sub, s, c)
+	}
 	fp := c.fastPaths()
 	if fp.lit != nil {
 		if sub.never {
@@ -1606,7 +1636,9 @@ func regexpMatch(r *Realm, rx *Object, d *RegExpData, s *String) (Value, error) 
 	var sub reSubject
 	if !d.c.flags.global {
 		if !d.c.simpleExec() {
-			r.initRegExpSubject(&sub, s, d.c)
+			if !jitBuilt || !jitRegExpSubject(&sub, s, d.c) {
+				r.initRegExpSubject(&sub, s, d.c)
+			}
 		}
 		m, err := r.regexpBuiltinExec(rx, d, s, &sub)
 		if err != nil {
@@ -1617,7 +1649,9 @@ func regexpMatch(r *Realm, rx *Object, d *RegExpData, s *String) (Value, error) 
 		}
 		return ObjectValue(r.regexpExecResult(d, s, m)), nil
 	}
-	r.initRegExpSubject(&sub, s, d.c)
+	if !jitBuilt || !jitRegExpSubject(&sub, s, d.c) {
+		r.initRegExpSubject(&sub, s, d.c)
+	}
 	if err := r.setRegExpLastIndex(rx, 0); err != nil {
 		return Undefined(), err
 	}
@@ -1645,7 +1679,9 @@ func regexpSplit(r *Realm, d *RegExpData, s *String, lim uint32) (Value, error) 
 		return ObjectValue(r.NewArrayLen(0)), nil
 	}
 	var sub reSubject
-	r.initRegExpSubject(&sub, s, d.c)
+	if !jitBuilt || !jitRegExpSubject(&sub, s, d.c) {
+		r.initRegExpSubject(&sub, s, d.c)
+	}
 	// The spec's splitter is a RegExp of this realm's %RegExp% (the
 	// species guard holds), so each of its matches updates the statics,
 	// whatever rx's realm or class.
@@ -1725,7 +1761,9 @@ func regexpReplace(r *Realm, rx *Object, d *RegExpData, s *String, replaceValue 
 		return r.simpleReplace(rx, d, s, replaceValue, tmpl)
 	}
 	var sub reSubject
-	r.initRegExpSubject(&sub, s, d.c)
+	if !jitBuilt || !jitRegExpSubject(&sub, s, d.c) {
+		r.initRegExpSubject(&sub, s, d.c)
+	}
 	var matches [][]int
 	if global {
 		if err := r.setRegExpLastIndex(rx, 0); err != nil {

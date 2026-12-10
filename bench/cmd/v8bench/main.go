@@ -19,7 +19,7 @@
 // the extra iterations, so loading and setup cancel out.
 //
 // Runtimes have their own mutable intrinsics (Options.MutableIntrinsics),
-// as in the cross-engine harness; -shared uses the frozen shared ones.
+// as in the cross-engine benchmarks; -shared uses the frozen shared ones.
 package main
 
 import (
@@ -102,7 +102,12 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+	printJITStats()
 }
+
+// printJITStats writes the JIT's counters to stderr in a build with the
+// JIT and MOEJS_JIT_STATS=1 (jit.go); nothing otherwise.
+var printJITStats = func() {}
 
 // startProfile starts the CPU profile, if any, before the timed part.
 var startProfile, stopProfile = func() {}, func() {}

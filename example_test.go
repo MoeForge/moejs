@@ -44,3 +44,36 @@ func ExampleInterruptedError_Unwrap() {
 	fmt.Println(errors.Is(err, context.DeadlineExceeded))
 	// Output: true
 }
+
+// Example_jit runs with the optional JIT in a build with -tags moejs_jit,
+// where it is on by default (MOEJS_JIT=0 turns it off). SetJIT chooses
+// before the first Runtime is created; without the tag it returns false
+// and the interpreter runs everything. For this short example:
+//
+// MOEJS_JIT_THRESHOLD=0 go test -tags moejs_jit -run '^Example_jit$' -v .
+func Example_jit() {
+	moejs.SetJIT(true) // no effect once a Runtime exists
+	mod, err := moejs.Compile("sum.js", `export function sum() {
+		const n = 100;
+		let total = 0;
+		for (let i = 0; i < n; i++) total += i;
+		return total;
+	}`)
+	if err != nil {
+		panic(err)
+	}
+	hook, err := mod.Hook("sum")
+	if err != nil {
+		panic(err)
+	}
+	rt := moejs.NewRuntime(moejs.Options{})
+	if err := rt.Load(mod); err != nil {
+		panic(err)
+	}
+	result, err := rt.Call(hook)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(result.String())
+	// Output: 4950
+}

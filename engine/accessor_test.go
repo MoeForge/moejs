@@ -443,9 +443,24 @@ func TestAccessorICAllocs(t *testing.T) {
 		require.NoError(t, err)
 		fn, _ := env.GetBindingValue("run")
 		args := []Value{IntValue(100)}
-		_, err = r.Call(fn, Undefined(), args)
-		require.NoError(t, err)
-		assert.Equal(t, 0.0, testing.AllocsPerRun(20, func() { _, _ = r.Call(fn, Undefined(), args) }), src)
+		// Warmed past a JIT's tier-up: at its default threshold run's loop
+		// is compiled at its 16th call and the accessor at its 1,000th (the
+		// tenth run), and Go's calls settle after 32 more (the idle rule).
+		// Their compiles allocate; the accessor path must not.
+		for range 128 {
+			_, err = r.Call(fn, Undefined(), args)
+			require.NoError(t, err)
+		}
+		call := func() { _, _ = r.Call(fn, Undefined(), args) }
+		allocs := testing.AllocsPerRun(20, call)
+		// With the JIT on, one-time work that comes later (the D tier's
+		// profiling windows and region compiles) may still fall inside a
+		// round; a round without it measures the steady state. An
+		// allocation per call shows in every round.
+		for i := 0; allocs != 0 && jitBuilt && i < 50; i++ {
+			allocs = testing.AllocsPerRun(20, call)
+		}
+		assert.Equal(t, 0.0, allocs, src)
 	}
 }
 

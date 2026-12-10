@@ -21,24 +21,26 @@ import statistics
 import sys
 from collections import defaultdict
 
-LABEL = {"en": "moejs from the 2026-11-07 source, measured 2026-11-08", "zh": "moejs 为 2026-11-07 的源码，2026-11-08 测量"}
+LABEL = {"en": "moejs from the 2026-11-29 source, measured 2026-11-29", "zh": "moejs 为 2026-11-29 的源码，2026-11-29 测量"}
 MACHINE = {
-    "en": "Intel Xeon E5-2699A v4 KVM guest, 8 of 24 vCPUs, Debian 13, Go 1.26.6",
-    "zh": "Intel Xeon E5-2699A v4 KVM 虚拟机，24 个 vCPU 中的 8 个，Debian 13，Go 1.26.6",
+    "en": "Intel Xeon E5-2699A v4 KVM guest, CPUs 0–7, GOMAXPROCS=8, Debian 13, Go 1.26.6",
+    "zh": "Intel Xeon E5-2699A v4 KVM 虚拟机，CPU 0–7，GOMAXPROCS=8，Debian 13，Go 1.26.6",
 }
 
 # key, English name, Chinese name: the column heads of the tables
 ENGINES = [
-    ("moejs-nocopy", "moejs (no copy)", "moejs（不拷贝）"),
+    ("moejs-nocopy", "moejs (no copy)", "moejs (no copy)"),
     ("moejs", "moejs", "moejs"),
+    ("moejs-jit-nocopy", "moejs + JIT (no copy)", "moejs + JIT (no copy)"),
+    ("moejs-jit", "moejs + JIT", "moejs + JIT"),
     ("sobek", "Sobek", "Sobek"),
-    ("modernc", "QuickJS pure Go (modernc)", "QuickJS 纯 Go（modernc）"),
-    ("quickjs-go", "quickjs-go (default)", "quickjs-go 默认"),
-    ("quickjs-go-nocheck", "quickjs-go (check off)", "quickjs-go 关检查"),
+    ("modernc", "QuickJS pure Go (modernc)", "QuickJS pure Go (modernc)"),
+    ("quickjs-go", "quickjs-go (default)", "quickjs-go (default)"),
+    ("quickjs-go-nocheck", "quickjs-go (check off)", "quickjs-go (check off)"),
 ]
 REFS = [
-    ("c-bellard", "QuickJS (C)", "QuickJS（C）"),
-    ("c-ng-o3", "quickjs-ng (C)", "quickjs-ng（C）"),
+    ("c-bellard", "QuickJS (C)", "QuickJS (C)"),
+    ("c-ng-o3", "quickjs-ng (C)", "quickjs-ng (C)"),
 ]
 WORKERS = [1, 8, 32]
 
@@ -46,12 +48,14 @@ WORKERS = [1, 8, 32]
 ROWS = [
     ("moejs-nocopy", "moejs", ("moejs", "reads the caller's string"), ("moejs", "直接读调用方的字符串")),
     ("moejs", "moejs-light", ("moejs", "copies the input"), ("moejs", "先拷贝一份输入")),
+    ("moejs-jit-nocopy", "moejs", ("moejs + JIT", "tier D; caller’s string"), ("moejs + JIT", "tier D；直接读字符串")),
+    ("moejs-jit", "moejs-light", ("moejs + JIT", "tier D; copies input"), ("moejs + JIT", "tier D；拷贝输入")),
     ("sobek", "other", ("Sobek", ""), ("Sobek", "")),
     ("modernc", "other", ("modernc", "QuickJS translated to Go"), ("modernc", "翻译成 Go 的 QuickJS")),
     ("quickjs-go", "other", ("quickjs-go", "default settings"), ("quickjs-go", "默认设置")),
     ("quickjs-go-nocheck", "other", ("quickjs-go", "goroutine check off"), ("quickjs-go", "关闭 goroutine 检查")),
-    ("c-bellard", "ref", ("QuickJS (C)", ""), ("QuickJS（C）", "")),
-    ("c-ng-o3", "ref", ("quickjs-ng (C)", ""), ("quickjs-ng（C）", "")),
+    ("c-bellard", "ref", ("QuickJS (C)", ""), ("QuickJS (C)", "")),
+    ("c-ng-o3", "ref", ("quickjs-ng (C)", ""), ("quickjs-ng (C)", "")),
 ]
 # The chart shows throughput at 8 workers, the serving case, and memory with
 # one 8 MiB image at 32 workers; the tables carry the rest.
@@ -61,7 +65,7 @@ PANELS = ["small", "agent100k", "big8m", "memory"]
 TEXT = {
     "en": {
         "title": "moejs on new-api's plugin workloads",
-        "subtitle": "Requests per second at 8 workers, higher is better, and memory in use at 32 workers, lower is better. Median of 3 runs.",
+        "subtitle": "Requests per second at 8 workers, higher is better, and memory in use at 32 workers, lower is better.",
         "setup": "{machine}. {label}.",
         "embed": "Engines a Go program can embed",
         "ref": "Reference: called from C, no Go",
@@ -73,12 +77,13 @@ TEXT = {
         ],
         "foot": [
             "Small: 269 calls to 10 task plugins, about 700 B each. Agent: coding sessions, 350 KB in and out. Image: 25 MB in, 17 MB out.",
-            "quickjs-go calls QuickJS through cgo. modernc has no in-use figure. docs/performance.md adds 1 and 32 workers and eight 1 MiB images.",
+            "JIT is optional: -tags moejs_jit (on by default), tier D enabled. Memory includes mapped JIT code pages.",
+            "Median of 3 runs; unstable moejs no-copy image cell: all 11 trials. Memory: peak of 5 snapshots. See docs/performance.md.",
         ],
     },
     "zh": {
         "title": "moejs 跑 new-api 的插件负载",
-        "subtitle": "8 并发下每秒处理的请求数，越高越好；32 并发时真正占用的内存，越低越好。3 轮取中位数。",
+        "subtitle": "8 并发下每秒处理的请求数，越高越好；32 并发时真正占用的内存，越低越好。",
         "setup": "{machine}。{label}。",
         "embed": "Go 程序能嵌入的引擎",
         "ref": "参考：C 直接调用，不经过 Go",
@@ -90,7 +95,8 @@ TEXT = {
         ],
         "foot": [
             "小请求：10 个任务插件的 269 次调用，每次约 700 B。agent：编码会话，进出各约 350 KB。图片：25 MB 进，17 MB 出。",
-            "quickjs-go 通过 cgo 调用 QuickJS。modernc 统计不到占用的内存。1 并发、32 并发和 8 张 1 MiB 图的数字见 docs/performance.zh_CN.md。",
+            "JIT 为可选项：-tags moejs_jit（默认开启），启用 tier D。内存包含映射的 JIT 机器码页。",
+            "吞吐取 3 轮中位数；moejs no-copy image 波动单元取全部 11 次。内存取 5 次快照峰值。详见 docs/performance.zh_CN.md。",
         ],
     },
 }
@@ -198,7 +204,7 @@ def draw(lang, rps, inuse, out):
     y_title = PAD + 17
     y_sub = y_title + 22
     y_setup = y_sub + 17
-    y_head = y_setup + 34
+    y_head = y_setup + 50
     y_unit = y_head + 15
     y_top = y_unit + 12
     y_go = y_top + 16
@@ -214,7 +220,8 @@ def draw(lang, rps, inuse, out):
 
     c.text(PAD, y_title, tx["title"], size=19, weight="bold", fit=full)
     c.text(PAD, y_sub, tx["subtitle"], size=12, color=SECONDARY, fit=full)
-    c.text(PAD, y_setup, tx["setup"].format(machine=MACHINE[lang], label=LABEL[lang]), size=11.5, color=MUTED, fit=full)
+    c.text(PAD, y_setup, MACHINE[lang], size=11.5, color=MUTED, fit=full)
+    c.text(PAD, y_setup + 16, LABEL[lang], size=11.5, color=MUTED, fit=full)
 
     # The label column is as wide as its widest name or detail.
     names = [r[2 + side] for r in ROWS]

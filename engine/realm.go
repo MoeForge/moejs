@@ -322,6 +322,9 @@ func NewRealm() *Realm { return NewRealmWith(RealmOptions{}) }
 
 // NewRealmWith creates a realm according to opts.
 func NewRealmWith(opts RealmOptions) *Realm {
+	if jitBuilt {
+		jitFreeze() // SetJIT changes nothing from here on
+	}
 	var r *Realm
 	if opts.SharedIntrinsics {
 		r = newSharedRealm()

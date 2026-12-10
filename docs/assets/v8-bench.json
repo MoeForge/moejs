@@ -1,7 +1,7 @@
 {
   "suite": "V8 benchmark suite v7, scored by its run.js; higher is better",
-  "measured": "2026-11-07",
-  "setup": "Intel Xeon E5-2699A v4 KVM guest (24 vCPUs, one thread per core, 16 MiB L3); each engine single-threaded on its own pinned vCPU with GOMAXPROCS=1; Go 1.27.2, CGO_ENABLED=0, moejs built with -tags purego",
+  "measured": "2026-11-29",
+  "setup": "Xeon E5-2699A v4 KVM guest, 48 vCPUs; CPU 10, sequential engines, GOMAXPROCS=1, Go 1.27.2, CGO_ENABLED=0, -trimpath; moejs -tags purego, JIT additionally moejs_jit; runtime threshold 1000; round lock held once",
   "runs": "3 runs per engine with rotating engine order; the run with the median total is kept, with its per-program scores",
   "programs": [
     "Richards",
@@ -16,52 +16,201 @@
   "engines": [
     {
       "name": "moejs",
-      "version": "the 2026-11-07 source",
+      "version": "2026-11-29 snapshot",
       "reference": false,
-      "score": 1429,
-      "programs": {"Richards": 1019, "DeltaBlue": 826, "Crypto": 1056, "RayTrace": 1361, "EarleyBoyer": 2003, "RegExp": 1097, "Splay": 2697, "NavierStokes": 2422}
+      "score": 1442.0,
+      "programs": {
+        "Richards": 930.0,
+        "DeltaBlue": 901.0,
+        "Crypto": 1020.0,
+        "RayTrace": 1376.0,
+        "EarleyBoyer": 2049.0,
+        "RegExp": 1179.0,
+        "Splay": 2768.0,
+        "NavierStokes": 2372.0
+      },
+      "selected_round": 3,
+      "round_scores": [
+        1419.0,
+        1445.0,
+        1442.0
+      ]
+    },
+    {
+      "name": "moejs + JIT (baseline)",
+      "version": "2026-11-29 snapshot",
+      "reference": false,
+      "score": 2486.0,
+      "programs": {
+        "Richards": 2118.0,
+        "DeltaBlue": 1428.0,
+        "Crypto": 2321.0,
+        "RayTrace": 2697.0,
+        "EarleyBoyer": 3310.0,
+        "RegExp": 1214.0,
+        "Splay": 3368.0,
+        "NavierStokes": 5696.0
+      },
+      "selected_round": 1,
+      "round_scores": [
+        2486.0,
+        2487.0,
+        2469.0
+      ]
+    },
+    {
+      "name": "moejs + JIT (tier D)",
+      "version": "2026-11-29 snapshot",
+      "reference": false,
+      "score": 3367.0,
+      "programs": {
+        "Richards": 2496.0,
+        "DeltaBlue": 1818.0,
+        "Crypto": 6571.0,
+        "RayTrace": 2877.0,
+        "EarleyBoyer": 3298.0,
+        "RegExp": 1205.0,
+        "Splay": 3072.0,
+        "NavierStokes": 15768.0
+      },
+      "selected_round": 3,
+      "round_scores": [
+        3396.0,
+        3315.0,
+        3367.0
+      ]
     },
     {
       "name": "go-quickjs",
       "version": "github.com/go-quickjs/go-quickjs v0.28.0",
       "reference": false,
-      "score": 999,
-      "programs": {"Richards": 581, "DeltaBlue": 588, "Crypto": 933, "RayTrace": 1033, "EarleyBoyer": 1221, "RegExp": 843, "Splay": 1586, "NavierStokes": 1844}
+      "score": 1045.0,
+      "programs": {
+        "Richards": 584.0,
+        "DeltaBlue": 597.0,
+        "Crypto": 934.0,
+        "RayTrace": 1070.0,
+        "EarleyBoyer": 1283.0,
+        "RegExp": 975.0,
+        "Splay": 1768.0,
+        "NavierStokes": 1843.0
+      },
+      "selected_round": 3,
+      "round_scores": [
+        1053.0,
+        1043.0,
+        1045.0
+      ]
     },
     {
       "name": "modernc",
       "version": "modernc.org/quickjs v0.25.0",
       "reference": false,
-      "score": 323,
-      "programs": {"Richards": 199, "DeltaBlue": 220, "Crypto": 199, "RayTrace": 403, "EarleyBoyer": 530, "RegExp": 140, "Splay": 923, "NavierStokes": 491}
+      "score": 330.0,
+      "programs": {
+        "Richards": 200.0,
+        "DeltaBlue": 218.0,
+        "Crypto": 200.0,
+        "RayTrace": 409.0,
+        "EarleyBoyer": 545.0,
+        "RegExp": 141.0,
+        "Splay": 1028.0,
+        "NavierStokes": 495.0
+      },
+      "selected_round": 1,
+      "round_scores": [
+        330.0,
+        330.0,
+        328.0
+      ]
     },
     {
       "name": "goant",
       "version": "github.com/robomotionio/goant v0.2.1",
       "reference": false,
-      "score": 222,
-      "programs": {"Richards": 140, "DeltaBlue": 145, "Crypto": 142, "RayTrace": 179, "EarleyBoyer": 281, "RegExp": 178, "Splay": 821, "NavierStokes": 275}
+      "score": 226.0,
+      "programs": {
+        "Richards": 140.0,
+        "DeltaBlue": 148.0,
+        "Crypto": 143.0,
+        "RayTrace": 183.0,
+        "EarleyBoyer": 294.0,
+        "RegExp": 182.0,
+        "Splay": 843.0,
+        "NavierStokes": 275.0
+      },
+      "selected_round": 3,
+      "round_scores": [
+        227.0,
+        226.0,
+        226.0
+      ]
     },
     {
       "name": "goja",
       "version": "github.com/dop251/goja v0.0.0-20261020172427-7b1a02208696",
       "reference": false,
-      "score": 163,
-      "programs": {"Richards": 142, "DeltaBlue": 161, "Crypto": 69.9, "RayTrace": 147, "EarleyBoyer": 237, "RegExp": 146, "Splay": 527, "NavierStokes": 118}
+      "score": 172.0,
+      "programs": {
+        "Richards": 143.0,
+        "DeltaBlue": 165.0,
+        "Crypto": 71.1,
+        "RayTrace": 154.0,
+        "EarleyBoyer": 259.0,
+        "RegExp": 154.0,
+        "Splay": 590.0,
+        "NavierStokes": 127.0
+      },
+      "selected_round": 3,
+      "round_scores": [
+        175.0,
+        167.0,
+        172.0
+      ]
     },
     {
       "name": "Sobek",
       "version": "github.com/grafana/sobek v0.0.0-20260708062710-267a0e055bb4",
       "reference": false,
-      "score": 160,
-      "programs": {"Richards": 143, "DeltaBlue": 162, "Crypto": 69.5, "RayTrace": 142, "EarleyBoyer": 232, "RegExp": 141, "Splay": 487, "NavierStokes": 118}
+      "score": 167.0,
+      "programs": {
+        "Richards": 144.0,
+        "DeltaBlue": 168.0,
+        "Crypto": 70.8,
+        "RayTrace": 153.0,
+        "EarleyBoyer": 254.0,
+        "RegExp": 155.0,
+        "Splay": 472.0,
+        "NavierStokes": 126.0
+      },
+      "selected_round": 1,
+      "round_scores": [
+        167.0,
+        159.0,
+        170.0
+      ]
     },
     {
       "name": "QuickJS (C)",
       "version": "2026-06-04",
       "reference": true,
-      "score": 1058,
-      "programs": {"Richards": 779, "DeltaBlue": 696, "Crypto": 883, "RayTrace": 1248, "EarleyBoyer": 1655, "RegExp": 319, "Splay": 2546, "NavierStokes": 1949}
+      "score": 1064.0,
+      "programs": {
+        "Richards": 774.0,
+        "DeltaBlue": 703.0,
+        "Crypto": 884.0,
+        "RayTrace": 1246.0,
+        "EarleyBoyer": 1667.0,
+        "RegExp": 317.0,
+        "Splay": 2665.0,
+        "NavierStokes": 1945.0
+      },
+      "selected_round": 2,
+      "round_scores": [
+        1063.0,
+        1064.0,
+        1076.0
+      ]
     }
   ]
 }

@@ -15,40 +15,102 @@
 
 moejs 支持 ES 模块、类、async/await、Proxy、BigInt 等现代 JavaScript 特性，在 test262 一致性测试集上运行的 79,385 个测试全部通过。
 
-和同样是纯 Go 实现的 Sobek 跑同一批插件，moejs 的调用耗时约为它的一半，每个运行时的内存约为它的三分之一，服务可以给每个并发请求分一个运行时。
+默认构建使用纯 Go 解释器。需要时可单独开启实验性 JIT；下面分别列出两种配置的性能。
 
 ## 性能
 
 <p align="center">
-  <img src="docs/assets/plugin-bench.zh.png" alt="moejs 插件场景基准：小请求、10 万 token agent 请求和单张 8 MiB 图片在 8 并发下的每秒请求数，以及 32 并发时真正占用的内存；引擎为 moejs、Sobek、modernc 和 quickjs-go，C 直接调用的 QuickJS 和 quickjs-ng 作为参考">
+  <img src="docs/assets/plugin-bench.zh.png" alt="moejs 默认解释器和可选 JIT 与其他引擎的插件吞吐及内存对比">
 </p>
 
-这张图在 Go 程序能嵌入的几个引擎上跑 new-api 的插件负载：任务插件的小请求、插件改写后发往上游的 10 万 token 编码 agent 请求，以及带一张 8 MiB 图片的请求。每个引擎一行，每种负载一栏，给出 8 并发下的每秒请求数，最后一栏是 32 并发时真正占用的内存。moejs 有两行：一行用 `ParseJSONString` 直接读调用方的字符串，另一行用 `ParseJSON` 先拷贝一份输入。C 直接调用的 QuickJS 和 quickjs-ng 画成斜线条纹，作为参考；小请求上 C QuickJS 比 moejs 快约 7%。数据于 2026-11-08 测量，moejs 为 2026-11-07 的源码，机器是 Intel Xeon E5-2699A v4 KVM 虚拟机，绑定 24 个 vCPU 中的 8 个，Go 1.26.6。测量方法以及 1 并发、32 并发和 8 张 1 MiB 图的表格见 [docs/performance.zh_CN.md](docs/performance.zh_CN.md#插件场景)。
+所有插件行在始于 **2026-11-29** 的同一会话中测量：Xeon E5-2699A v4 KVM，CPU 0–7，`GOMAXPROCS=8`，Go 1.26.6；吞吐取 3 轮中位数（默认 no-copy image 波动单元取全部 11 次，详见性能文档），内存取 5 次快照峰值。图和下表给出 8 并发吞吐，以及单张 8 MiB 图在 32 并发时占用的内存。`moejs` 为默认解释器；`moejs + JIT` 是可选配置，使用 `-tags moejs_jit`（默认开启 JIT），启用 tier D。no copy 行使用 `ParseJSONString`，其余 moejs 行使用 `ParseJSON`。JIT 内存包含机器码页；modernc 没有占用内存统计。
+
+| Engine | 小请求/秒 | agent 请求/秒 | 8 MiB 图请求/秒 | 32 并发内存（MiB） |
+|---|--:|--:|--:|--:|
+| moejs (no copy) | 209,123 | 5,969 | 566 | 379 |
+| moejs | 195,739 | 4,651 | 275 | 1,147 |
+| moejs + JIT (no copy) | 231,033 | 5,649 | 574 | 379 |
+| moejs + JIT | 218,101 | 4,413 | 275 | 891 |
+| Sobek | 20,854 | 504 | 16.0 | 1,100 |
+| QuickJS pure Go (modernc) | 41,433 | 375 | 13.0 | — |
+| quickjs-go (default) | 4,616 | 930 | 35.9 | 1,109 |
+| quickjs-go (check off) | 84,826 | 968 | 35.7 | 1,109 |
+| QuickJS (C) | 222,136 | 2,040 | 67.2 | 1,138 |
+| quickjs-ng (C) | 108,431 | 1,472 | 71.2 | 1,140 |
+
+8 并发时，JIT 让小调用的吞吐提高 10.5%（不拷贝输入）和 11.4%（拷贝输入），但让大型 agent 请求的吞吐分别降低 5.4% 和 5.1%。agent 负载频繁回退到 Go，处理动态属性写入、迭代和 builtin，这些开销超过了机器码节省的时间。完整的 1、8、32 并发表、8 张 1 MiB 图结果和方法见 [docs/performance.zh_CN.md](docs/performance.zh_CN.md#插件场景)。
 
 <p align="center">
-  <img src="docs/assets/v8-bench.zh.png" alt="V8 benchmark suite v7：moejs、go-quickjs、modernc、goant、goja 和 Sobek 的总分和 8 个程序各自的得分，C 直接调用的 QuickJS 作为参考">
+  <img src="docs/assets/v8-bench.zh.png" alt="V8 benchmark suite v7：moejs 默认解释器、可选 baseline JIT、tier D 及其他引擎">
 </p>
 
-在 [V8 benchmark suite v7](docs/performance.zh_CN.md#通用-javascriptv8-benchmark-suite-v7)（8 个经典 JavaScript 程序）上，moejs 得分为 **1,429**，是 C QuickJS 的 1.35 倍，8 个程序的得分也都是最高。数据于 2026-11-07 测量，moejs 为 2026-11-07 的源码，每个引擎单线程跑在 Xeon E5-2699A v4 KVM 虚拟机自己的一个 vCPU 上。
+在 [V8 benchmark suite v7](docs/performance.zh_CN.md#通用-javascriptv8-benchmark-suite-v7) 上，**默认解释器得分为 1,442**，是 QuickJS (C) 的 **1.36 倍**。
 
-下表是单次调用的耗时：测试负载是 new-api 的 10 个任务插件和 269 个录制下来的调用，计时在 Go 调用方进行，包括参数和结果的转换。数据测于 2026-10-01（modernc 为 2026-10-08）。
+可选 JIT：baseline **2,486（默认解释器的 1.72×）**，tier D **3,367（2.33×）**。使用 `-tags moejs_jit` 和 `MOEJS_JIT=1`；baseline 另设 `MOEJS_JIT_OPT=0`，tier D 默认开启。
 
-| | moejs | Sobek | QuickJS 纯 Go（modernc） | QuickJS（quickjs-go 默认配置） | V8（v8go） |
-|---|--:|--:|--:|--:|--:|
-| 一次插件调用 | 6.9 µs | 14.3 µs | 35.2 µs | 104.5 µs | 56.6 µs ¹ |
-| 新建运行时 | 1.4 µs | 2.2 µs | 180 µs | 382 µs | 1,153 µs ¹ |
-| 加载最大的插件后，每个运行时的内存 | 81 KiB | 264 KiB | 227 KiB ³ | 348 KiB ² | 1,544 KiB ² |
+所有引擎在始于 2026-11-29 的同一会话中重测，Go 1.27.2，CPU 10，`GOMAXPROCS=1`；每次只跑一个引擎，轮换顺序，保留 3 轮中总分居中的那轮。moejs 同时使用 `-tags purego`。各程序得分和版本见性能文档。
 
-¹ V8 的耗时在测试机上波动很大。² 引擎自己的堆。³ 常驻内存增长了多少：modernc.org/quickjs 在 Go 堆之外分配内存，也不统计正在用的字节。
-
-Sobek 和 modernc.org/quickjs（翻译成 Go 的 QuickJS）和 moejs 一样是纯 Go 引擎，quickjs-go 和 V8 通过 cgo 调用。测试机器、完整结果和复现方法见
-[docs/performance.zh_CN.md](docs/performance.zh_CN.md)。
+| Engine | 得分 |
+|---|--:|
+| moejs | 1,442 |
+| moejs + JIT (baseline) | 2,486 |
+| moejs + JIT (tier D) | 3,367 |
+| go-quickjs | 1,045 |
+| modernc | 330 |
+| goant | 226 |
+| goja | 172 |
+| Sobek | 167 |
+| QuickJS (C) | 1,064 |
 
 ## 功能
 
 ### 纯 Go
 
-moejs 自己的代码是纯 Go，没有汇编，也不用 cgo。可以用 `CGO_ENABLED=0` 编译，交叉编译不需要 C 工具链。引擎就是普通的 Go 代码，pprof 和 race 检测器能看到它内部。
+moejs 默认构建是纯 Go，自身 package 没有汇编，也不用 cgo。可以用
+`CGO_ENABLED=0` 编译，交叉编译不需要 C 工具链。依赖 moego 在 amd64 和
+arm64 上使用 SIMD 汇编，加 `-tags purego` 可一并关闭。可选 JIT 见下节。
+
+### JIT（可选）
+
+JIT 仍处于实验阶段，只存在于用 `go build -tags moejs_jit` 编译的宿主程序中
+（amd64 和 arm64）。这样的构建默认开启 JIT；用 `MOEJS_JIT=0` 启动宿主即可关闭，
+也可以在创建第一个 `Runtime` 之前调用 `moejs.SetJIT(false)`（或 `true`）。
+此后 `SetJIT` 不再改变任何设置，只返回当前状态；`moejs.JITEnabled()` 报告该状态。
+不带此 tag 时两者都返回 `false`。带此 tag 的构建包含少量汇编，
+并在运行时生成机器码，不需要 cgo。环境变量在 package 初始化时读取一次，早于 `main`。
+
+| 设置 | 默认值 | 作用 |
+|---|---|---|
+| `MOEJS_JIT` | 开启 | `0` 关闭 JIT；其他值保持开启。 |
+| `MOEJS_JIT_THRESHOLD` | `1000` | 编译前的调用次数；含向后跳转的函数使用此阈值的六十四分之一。`0` 在首次调用时编译符合条件的函数。 |
+| `MOEJS_JIT_OPT` | 开启 | `0` 关闭优化层 tier D，仅使用 baseline JIT。 |
+| `MOEJS_JIT_STATS` | 关闭 | `1` 开启诊断计数，并向 stderr 输出编译进度；`2` 还按位置统计退出次数。 |
+| `MOEJS_JIT_WBEXIT` | 关闭 | `1` 在 GC 标记期间退出到 Go 写入堆指针，不使用缓冲写屏障。 |
+| `MOEJS_JIT_NOLIGHT` | 空 | 调试选项：`all` 或逗号分隔的 opcode 名称强制完整退出，不使用轻量 helper。 |
+
+其他诊断开关通常无需设置：`MOEJS_JIT_PERFMAP=1` 写入 `/tmp/perf-<pid>.map`；
+`MOEJS_JIT_DUMP=<dir>` 还会写入机器码文件（开启 stats 时输出 tier D 诊断；
+值为 `2` 时增加拒绝编译的详情，同时以 `2` 为目录名）。
+`MOEJS_JIT_NOMERGE=1` 禁用 guard 和 load 合并，`MOEJS_JIT_DFUNC=1`
+开启整函数 D region，`MOEJS_JIT_STRICT=1` 使优化编译器的 panic 向外传播。
+
+可执行内存 backend 支持 Linux、macOS、FreeBSD 和 Windows 的 amd64、arm64。
+arm64 仅在 QEMU 下测试过。其他平台或禁止分配可执行内存的系统使用解释器。
+JIT 不支持启用 hardened runtime 的 macOS 应用和 iOS。
+
+每个进程映射的机器码内存上限为 256 MiB，没有单独的已编译函数数量上限，
+也没有公开的内存上限设置。template tree 被回收时释放机器码。
+编译后的 frame 最多支持 256 个寄存器，每个函数最多有 16 个 D region。
+设置了内存限制的 runtime 不进入 D region。阈值过低时，编译开销可能超过
+执行节省的时间，尤其是只运行一次的脚本。
+
+V8 suite v7，测量会话始于 2026-11-29：单核，3 轮，保留每个配置总分居中的那轮。
+默认解释器得分 **1,442**，baseline JIT **2,486（1.72×）**，
+baseline JIT + tier D **3,367（2.33×）**。Splay 得分随 GC 阶段变化。
+这些结果不代表短插件调用的收益；插件基准单独测量了这些负载。
+
+8 并发时，JIT 让小调用的吞吐提高 10.5%（不拷贝输入）和 11.4%（拷贝输入），但让大型 agent 请求的吞吐分别降低 5.4% 和 5.1%。agent 负载频繁回退到 Go，处理动态属性写入、迭代和 builtin，这些开销超过了机器码节省的时间。
+可运行的示例见 [guide](docs/guide.zh_CN.md#jit可选)。
 
 ### 和 Go 之间传值
 

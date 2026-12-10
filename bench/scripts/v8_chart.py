@@ -22,7 +22,7 @@ TEXT = {
     "en": {
         "title": "V8 benchmark suite v7",
         "subtitle": "Eight classic JavaScript programs; the total is their geometric mean, higher is better. "
-                    "Xeon E5-2699A v4 KVM guest, 2026-11-07.",
+                    "Xeon E5-2699A v4 KVM guest, 2026-11-29.",
         "embed": "Engines a Go program can embed",
         "ref": "Reference: called from C, no Go",
         "total": "Total score",
@@ -30,9 +30,10 @@ TEXT = {
         "programs": "Score per program",
         "scale": "one scale for all eight",
         "foot": [
-            "Each engine runs single-threaded on its own pinned vCPU, median of 3 runs. Go 1.27.2; moejs from the "
-            "2026-11-07 source, built with -tags purego.",
-            "QuickJS (C) is release 2026-06-04, run by its qjs shell. Versions and every score: docs/performance.md.",
+            "CPU 10, GOMAXPROCS=1; median-total run of 3. Go 1.27.2; moejs from the "
+            "2026-11-29 source; -tags purego.",
+            "JIT is optional: add -tags moejs_jit (on by default); baseline uses MOEJS_JIT_OPT=0, tier D uses 1.",
+            "QuickJS (C) 2026-06-04, qjs shell. Versions and every score: docs/performance.md.",
         ],
         "head": ["Program"],
         "row_total": "Total",
@@ -40,7 +41,7 @@ TEXT = {
     "zh": {
         "title": "V8 benchmark suite v7",
         "subtitle": "V8 的经典测试集：8 个 JavaScript 程序，总分是它们得分的几何平均，越高越好。"
-                    "Xeon E5-2699A v4 KVM 虚拟机，2026-11-07。",
+                    "Xeon E5-2699A v4 KVM 虚拟机，2026-11-29。",
         "embed": "Go 程序能嵌入的引擎",
         "ref": "参考：C 直接调用，不经过 Go",
         "total": "总分",
@@ -48,9 +49,10 @@ TEXT = {
         "programs": "各程序得分",
         "scale": "8 张小图用同一比例",
         "foot": [
-            "每个引擎单线程跑在自己绑定的 vCPU 上，3 轮取中位数。Go 1.27.2，moejs 为 2026-11-07 的源码，"
+            "CPU 10，逐个引擎单线程运行，3 轮取总分中位数。Go 1.27.2，moejs 为 2026-11-29 的源码，"
             "用 -tags purego 编译。",
-            "QuickJS（C）是 2026-06-04 版本，用它自带的 qjs 运行。各引擎版本和每项得分见 docs/performance.zh_CN.md。",
+            "JIT 为可选项：增加 -tags moejs_jit（默认开启）；baseline 使用 MOEJS_JIT_OPT=0，tier D 使用 1。",
+            "QuickJS (C) 2026-06-04，使用 qjs。各引擎版本和每项得分见 docs/performance.zh_CN.md。",
         ],
         "head": ["程序"],
         "row_total": "总分",
@@ -59,7 +61,7 @@ TEXT = {
 
 
 def name(e, lang):
-    return e["name"].replace(" (C)", "（C）") if lang == "zh" else e["name"]
+    return e["name"]
 
 
 def load(path):
@@ -101,7 +103,7 @@ def draw(lang, data, out):
     go = [e for e in engines if not e["reference"]]
     refs = [e for e in engines if e["reference"]]
     order = go + refs
-    style = ["moejs" if e["name"] == "moejs" else "ref" if e["reference"] else "other" for e in order]
+    style = ["moejs" if e["name"] == "moejs" else "moejs-light" if e["name"].startswith("moejs + JIT") else "ref" if e["reference"] else "other" for e in order]
     pitch, thick = 24, 14
     mpitch, mthick, mgap = 14, 8, 6
 

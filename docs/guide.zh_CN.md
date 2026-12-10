@@ -1236,3 +1236,51 @@ moejs 能精确翻译的正则表达式交给 Go 的 `regexp`（RE2，线性时�
 即使每个请求都带来以数据为键的对象（ID、用户输入、宿主 map 的键），池中运行时的缓存也保持在固定上限之内。每个 intern 缓存最多保存 4,096 个名称。
 宿主形状缓存最多保存 1,024 个键集合，合计 8,192 个键。缓存满了以后，运行时清空它，再按实际使用重新填充。一个形状强引用前 8 个转移，
 其余的转移用弱引用，所以以数据为键的对象被回收时，它们的形状也一起被回收。
+
+## JIT（可选）
+
+JIT 仍处于实验阶段，只存在于用 `go build -tags moejs_jit` 编译的宿主程序中
+（amd64 和 arm64）。这样的构建默认开启 JIT；用 `MOEJS_JIT=0` 启动宿主即可关闭，
+也可以在创建第一个 `Runtime` 之前调用 `moejs.SetJIT(false)`（或 `true`）。
+此后 `SetJIT` 不再改变任何设置，只返回当前状态；`moejs.JITEnabled()` 报告该状态。
+不带此 tag 时两者都返回 `false`。带此 tag 的构建包含少量汇编，
+并在运行时生成机器码，不需要 cgo。环境变量在 package 初始化时读取一次，早于 `main`。
+
+| 设置 | 默认值 | 作用 |
+|---|---|---|
+| `MOEJS_JIT` | 开启 | `0` 关闭 JIT；其他值保持开启。 |
+| `MOEJS_JIT_THRESHOLD` | `1000` | 编译前的调用次数；含向后跳转的函数使用此阈值的六十四分之一。`0` 在首次调用时编译符合条件的函数。 |
+| `MOEJS_JIT_OPT` | 开启 | `0` 关闭优化层 tier D，仅使用 baseline JIT。 |
+| `MOEJS_JIT_STATS` | 关闭 | `1` 开启诊断计数，并向 stderr 输出编译进度；`2` 还按位置统计退出次数。 |
+| `MOEJS_JIT_WBEXIT` | 关闭 | `1` 在 GC 标记期间退出到 Go 写入堆指针，不使用缓冲写屏障。 |
+| `MOEJS_JIT_NOLIGHT` | 空 | 调试选项：`all` 或逗号分隔的 opcode 名称强制完整退出，不使用轻量 helper。 |
+
+其他诊断开关通常无需设置：`MOEJS_JIT_PERFMAP=1` 写入 `/tmp/perf-<pid>.map`；
+`MOEJS_JIT_DUMP=<dir>` 还会写入机器码文件（开启 stats 时输出 tier D 诊断；
+值为 `2` 时增加拒绝编译的详情，同时以 `2` 为目录名）。
+`MOEJS_JIT_NOMERGE=1` 禁用 guard 和 load 合并，`MOEJS_JIT_DFUNC=1`
+开启整函数 D region，`MOEJS_JIT_STRICT=1` 使优化编译器的 panic 向外传播。
+
+可执行内存 backend 支持 Linux、macOS、FreeBSD 和 Windows 的 amd64、arm64。
+arm64 仅在 QEMU 下测试过。其他平台或禁止分配可执行内存的系统使用解释器。
+JIT 不支持启用 hardened runtime 的 macOS 应用和 iOS。
+
+每个进程映射的机器码内存上限为 256 MiB，没有单独的已编译函数数量上限，
+也没有公开的内存上限设置。template tree 被回收时释放机器码。
+编译后的 frame 最多支持 256 个寄存器，每个函数最多有 16 个 D region。
+设置了内存限制的 runtime 不进入 D region。阈值过低时，编译开销可能超过
+执行节省的时间，尤其是只运行一次的脚本。
+
+V8 suite v7，测量会话始于 2026-11-29：单核，3 轮，保留每个配置总分居中的那轮。
+默认解释器得分 **1,442**，baseline JIT **2,486（1.72×）**，
+baseline JIT + tier D **3,367（2.33×）**。Splay 得分随 GC 阶段变化。
+这些结果不代表短插件调用的收益；插件基准单独测量了这些负载。
+
+8 并发时，JIT 让小调用的吞吐提高 10.5%（不拷贝输入）和 11.4%（拷贝输入），但让大型 agent 请求的吞吐分别降低 5.4% 和 5.1%。agent 负载频繁回退到 Go，处理动态属性写入、迭代和 builtin，这些开销超过了机器码节省的时间。
+可运行的示例见 [guide](guide.zh_CN.md#jit可选)。
+
+在 repository 根目录运行示例：
+
+```sh
+MOEJS_JIT=1 MOEJS_JIT_THRESHOLD=0 go test -tags moejs_jit -run '^Example_jit$' -v .
+```

@@ -88,75 +88,102 @@ moejs 对比 Sobek，每次操作 100 次内循环：
 
 ## 插件场景
 
-![moejs 插件场景基准](assets/plugin-bench.zh.png)
 
-在 Go 程序能嵌入的几个引擎上跑 new-api 的插件负载，C 直接调用 QuickJS 的结果作为参考。2026-11-08 测量，moejs 为 2026-11-07 的源码。图里是 8 并发下的每秒请求数，以及单张 8 MiB 图在 32 并发时占用的内存；下面的表格有全部数字。`uv run --no-project --with matplotlib==3.11.2 bench/scripts/plugin_chart.py` 从 `docs/assets/plugin-bench.jsonl` 重画这张图（`--tables` 打印表格）。
+默认 moejs no-copy 的 8 MiB image、8 worker 单元出现波动，因此取全部 11 次结果的中位数（三次原始测量、五次自动重试和一次完整的三次复测），保留较慢的结果。其他吞吐量单元仍取三次测量的中位数。测量协议、二进制、预热、时长和 canary 限值均未改变。
 
-- 机器是 Intel Xeon E5-2699A v4（Broadwell，2.4 GHz）上的 KVM 虚拟机，24 个 vCPU，每核单线程，16 MiB L3，测试进程绑定在其中 8 个 vCPU 上（taskset 0-7，GOMAXPROCS=8），Debian 13，Go 1.26.6，gcc 14.2。
-- 每个 worker 一个运行时。一次调用把 JSON 字节交给引擎解析，调用插件，再把结果序列化成宿主自己的字节。每次预热 2 秒，小请求和 agent 请求测 6 秒，大请求测 8 秒，各次运行串行进行，引擎顺序每格轮换，每格 3 轮取中位数。
+| Attempt | Start time (UTC+08:00) | req/s |
+|---|---|---:|
+| 1 | 2026-11-29T22:52:53.179434+08:00 | 560.377 |
+| 2 | 2026-11-29T23:17:28.785015+08:00 | 618.407 |
+| 3 | 2026-11-29T23:42:05.145710+08:00 | 609.154 |
+| 4 | 2026-11-29T23:57:57.473806+08:00 | 552.140 |
+| 5 | 2026-11-29T23:58:12.290683+08:00 | 565.684 |
+| 6 | 2026-11-29T23:58:27.103072+08:00 | 561.244 |
+| 7 | 2026-11-29T23:58:41.940701+08:00 | 563.148 |
+| 8 | 2026-11-29T23:58:56.850492+08:00 | 512.861 |
+| 9 | 2026-11-30T00:02:53.545476+08:00 | 598.719 |
+| 10 | 2026-11-30T00:03:08.329120+08:00 | 584.271 |
+| 11 | 2026-11-30T00:03:23.095402+08:00 | 581.806 |
+
+本次 V8 和 plugin 完整测量会话的实际时间为 **2026-11-29 22:03 – 2026-11-30 00:03 (UTC+08:00)**。图标注会话开始日期 2026-11-29；所有行来自该连续会话。
+
+![moejs 插件基准：默认解释器与可选 JIT](assets/plugin-bench.zh.png)
+
+所有行在始于 2026-11-29 的同一测量会话中重测，包括默认解释器、可选 JIT 和其他引擎。图中吞吐为 8 并发，内存为 32 并发；CPU、Go 版本和预热方法沿用之前的插件图。表中给出全部配置。
+
+- 机器是 Intel Xeon E5-2699A v4（Broadwell，2.4 GHz）上的 KVM 虚拟机，48 个 vCPU，每核单线程，16 MiB L3，测试进程绑定在其中 8 个 vCPU 上（taskset 0-7，GOMAXPROCS=8），Debian 13，Go 1.26.6，gcc 14.2。
+- 每个 worker 一个运行时。一次调用把 JSON 字节交给引擎解析，调用插件，再把结果序列化成宿主自己的字节。每次预热 2 秒，小请求和 agent 请求测 6 秒，大请求测 8 秒，各次运行串行进行，引擎顺序每格轮换，吞吐每格取 3 轮中位数，上述波动的 image 单元取全部 11 次。
 - 每次运行都记录绑定的 8 个 vCPU 上其他进程占用的 CPU 时间，平均超过四分之一个核就重跑。每次计时前都要通过 CPU 短探针；图片吞吐和内存测量还必须通过内存短探针，筛查宿主机上其他虚拟机的负载。比同一格另外两轮都慢 5% 以上的运行会重跑。
 - 小请求是 new-api 10 个任务插件的 269 次真实调用。agent 请求是 8 个不同的编码会话，每个 10 万 token（o200k_base）：系统提示词、12 个工具定义、一条用户任务，以及 67 到 102 次工具调用的结果（Go 源码、grep 和测试输出）。agent 插件为本测试编写，接口和 new-api 任务插件的 buildSubmitRequest 一样：逐条转换消息，改模型名，给系统提示词加前缀，删掉上游不支持的参数和 JSON Schema 字段，返回 url、headers 和 body。大请求每次 25 MB 进、17 MB 出。
-- 内存是所有 worker 停在最后一次调用写完输出时，Go 堆 GC 后的存活字节加 glibc malloc 正在用的字节，取 5 次快照中的最大值，包括 32 个运行时本身，不含等待回收的部分。
+- 内存是所有 worker 停在最后一次调用写完输出时，Go 堆 GC 后的存活字节、glibc malloc 正在用的字节和映射的 JIT 机器码页，取 5 次快照中的最大值，包括 32 个运行时本身，不含等待回收的部分。
 - quickjs-go v0.7.7 默认开启 goroutine 检查，每次 API 调用都要读一次 goroutine 栈，图里两种配置都测了。两种配置都用 JSON.stringify 输出，因为 Value.JSONStringify 会泄漏。Sobek 为 2026-07-08 版。
 - modernc.org/quickjs v0.25.0 是用 modernc 工具链把 QuickJS 翻译成的纯 Go 代码，不需要 cgo。它没有 JSON 接口，参数以文本传入，在引擎里用 JSON.parse 解析、JSON.stringify 输出。它用自己的分配器，统计不到正在用的字节，所以没有内存数字。
 - C 宿主用 gcc 14.2 编译，QuickJS 2026-06-04 用 -O2，quickjs-ng 0.15.1（quickjs-go 自带的那份）用 -O3。
 - ParseJSONString 直接读调用方的字符串，这次调用的值还在用时，调用方不能改动这些字节。
+- JIT 行使用 `-tags moejs_jit`（默认开启 JIT），默认阈值 1000，启用 tier D；输入拷贝方式与对应默认行相同。每个完整轮次持有同一计时锁。内存预热 2 秒、测量 3 秒，取该轮 5 次快照最大值。
 
-每秒请求数，3 轮中位数：
+8 并发时，JIT 让小调用的吞吐提高 10.5%（不拷贝输入）和 11.4%（拷贝输入），但让大型 agent 请求的吞吐分别降低 5.4% 和 5.1%。agent 负载频繁回退到 Go，处理动态属性写入、迭代和 builtin，这些开销超过了机器码节省的时间。
 
-| 场景 | 并发 | moejs（不拷贝） | moejs | Sobek | QuickJS 纯 Go（modernc） | quickjs-go 默认 | quickjs-go 关检查 | QuickJS（C） | quickjs-ng（C） |
-|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| 小请求 | 1 | 32,723 | 32,208 | 4,198 | 8,767 | 5,365 | 12,356 | 28,021 | 13,585 |
-| 小请求 | 8 | 207,896 | 195,365 | 20,809 | 40,981 | 4,613 | 85,604 | 223,283 | 108,490 |
-| 小请求 | 32 | 208,255 | 198,909 | 21,270 | 37,935 | 4,566 | 83,542 | 222,275 | 107,070 |
-| 10 万 token agent 请求 | 1 | 963 | 878 | 83 | 92 | 131 | 133 | 255 | 186 |
-| 10 万 token agent 请求 | 8 | 5,874 | 4,582 | 496 | 361 | 924 | 957 | 2,053 | 1,480 |
-| 10 万 token agent 请求 | 32 | 6,407 | 5,104 | 488 | 341 | 869 | 928 | 1,967 | 1,424 |
-| 单张 8 MiB 图 | 1 | 91.5 | 59.6 | 2.1 | 2.5 | 4.7 | 4.9 | 8.6 | 9.4 |
-| 单张 8 MiB 图 | 8 | 578 | 204 | 15.7 | 12.4 | 34.9 | 34.6 | 67.2 | 69.1 |
-| 单张 8 MiB 图 | 32 | 648 | 211 | 15.8 | 13.5 | 34.1 | 34.9 | 65.7 | 65.2 |
-| 8 张 1 MiB 图 | 1 | 86.1 | 59.3 | 2.2 | 2.5 | 4.9 | 4.7 | 8.6 | 8.5 |
-| 8 张 1 MiB 图 | 8 | 525 | 199 | 16.0 | 12.4 | 34.4 | 34.6 | 66.5 | 62.7 |
-| 8 张 1 MiB 图 | 32 | 625 | 202 | 16.2 | 12.6 | 34.0 | 33.9 | 64.7 | 65.0 |
 
-32 并发时真正占用的内存，单位 MiB（modernc 统计不到正在用的字节）：
+每秒请求数，3 轮中位数（上述波动的 image 单元取全部 11 次）：
 
-| 场景 | moejs（不拷贝） | moejs | Sobek | QuickJS 纯 Go（modernc） | quickjs-go 默认 | quickjs-go 关检查 | QuickJS（C） | quickjs-ng（C） |
-|---|--:|--:|--:|--:|--:|--:|--:|--:|
-| 单张 8 MiB 图 | 380 | 1,148 | 1,101 | — | 1,111 | 1,110 | 1,138 | 1,140 |
-| 8 张 1 MiB 图 | 362 | 1,130 | 1,104 | — | 1,110 | 1,111 | 1,138 | 1,141 |
+| 场景 | 并发 | moejs (no copy) | moejs | moejs + JIT (no copy) | moejs + JIT | Sobek | QuickJS pure Go (modernc) | quickjs-go (default) | quickjs-go (check off) | QuickJS (C) | quickjs-ng (C) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| 小请求 | 1 | 32,718 | 31,965 | 37,837 | 36,852 | 4,259 | 8,876 | 5,315 | 12,007 | 27,930 | 13,542 |
+| 小请求 | 8 | 209,123 | 195,739 | 231,033 | 218,101 | 20,854 | 41,433 | 4,616 | 84,826 | 222,136 | 108,431 |
+| 小请求 | 32 | 208,431 | 198,700 | 227,090 | 214,912 | 21,687 | 39,155 | 4,747 | 83,307 | 220,279 | 108,241 |
+| 10 万 token agent 请求 | 1 | 969 | 896 | 917 | 849 | 85 | 93 | 133 | 135 | 256 | 186 |
+| 10 万 token agent 请求 | 8 | 5,969 | 4,651 | 5,649 | 4,413 | 504 | 375 | 930 | 968 | 2,040 | 1,472 |
+| 10 万 token agent 请求 | 32 | 6,438 | 5,268 | 6,075 | 4,964 | 494 | 344 | 889 | 947 | 2,008 | 1,459 |
+| 单张 8 MiB 图 | 1 | 89.5 | 60.4 | 87.4 | 60.6 | 2.1 | 2.6 | 4.9 | 4.9 | 8.6 | 9.5 |
+| 单张 8 MiB 图 | 8 | 566 | 275 | 574 | 275 | 16.0 | 13.0 | 35.9 | 35.7 | 67.2 | 71.2 |
+| 单张 8 MiB 图 | 32 | 679 | 298 | 680 | 293 | 15.9 | 13.9 | 36.4 | 36.1 | 66.7 | 69.3 |
+| 8 张 1 MiB 图 | 1 | 88.7 | 60.1 | 86.7 | 60.5 | 2.2 | 2.5 | 4.9 | 4.9 | 8.6 | 8.6 |
+| 8 张 1 MiB 图 | 8 | 593 | 270 | 592 | 272 | 16.1 | 12.7 | 36.1 | 35.9 | 66.9 | 64.6 |
+| 8 张 1 MiB 图 | 32 | 667 | 295 | 671 | 290 | 16.6 | 13.1 | 35.7 | 35.9 | 66.6 | 69.7 |
+
+32 并发时占用的内存，MiB；包含 JIT 机器码，modernc 无此统计：
+
+| 场景 | moejs (no copy) | moejs | moejs + JIT (no copy) | moejs + JIT | Sobek | QuickJS pure Go (modernc) | quickjs-go (default) | quickjs-go (check off) | QuickJS (C) | quickjs-ng (C) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| 单张 8 MiB 图 | 379 | 1,147 | 379 | 891 | 1,100 | — | 1,109 | 1,109 | 1,138 | 1,140 |
+| 8 张 1 MiB 图 | 361 | 1,129 | 361 | 874 | 1,104 | — | 1,109 | 1,109 | 1,138 | 1,141 |
 
 ## 通用 JavaScript：V8 benchmark suite v7
 
-![moejs 跑 V8 benchmark suite v7](assets/v8-bench.zh.png)
+![V8 benchmark suite v7：默认解释器与可选 JIT](assets/v8-bench.zh.png)
 
-使用套件自带的 `run.js` 得分，越高越好；2026-11-07 在 Xeon E5-2699A v4 KVM 虚拟机上测量（24 个 vCPU，每核单线程，16 MiB L3），moejs 为 2026-11-07 的源码，Go 1.27.2，moejs 以 `-tags purego`、`CGO_ENABLED=0` 构建。每个引擎单线程运行，各自绑定一个 vCPU，`GOMAXPROCS=1`，引擎顺序轮换，3 轮取中位数。先确认并行运行对每个引擎得分的影响不超过 0.8%，再在独立 vCPU 上同时运行最多 8 个进程。
+所有引擎在始于 2026-11-29 的同一会话中重测。使用 suite 自带的 `run.js` 得分；Xeon E5-2699A v4 KVM，48 个 vCPU，每核单线程，16 MiB L3，Go 1.27.2。每次只运行一个引擎，绑定 CPU 10，`GOMAXPROCS=1`，完整轮次持有计时锁。轮换引擎顺序，3 轮取总分居中的一轮，并保留该轮全部 8 个程序的得分。
 
-| 引擎 | 版本 | 得分 |
+Go runner 使用 `CGO_ENABLED=0`、`-trimpath`；moejs 使用 `-tags purego`，JIT 行再加 `moejs_jit`，启动时设置 `MOEJS_JIT=1`。baseline 使用 `MOEJS_JIT_OPT=0`，tier D 使用 `1`，阈值均为默认值 1000。其他引擎保持默认解释器配置。
+
+| Engine | 版本 | 得分 |
 |---|---|--:|
-| **moejs** | 2026-11-07 的源码 | **1,429** |
-| QuickJS（C） | `2026-06-04` | 1,058 |
-| go-quickjs | `github.com/go-quickjs/go-quickjs v0.28.0` | 999 |
-| modernc | `modernc.org/quickjs v0.25.0` | 323 |
-| goant | `github.com/robomotionio/goant v0.2.1` | 222 |
-| goja | `github.com/dop251/goja v0.0.0-20261020172427-7b1a02208696` | 163 |
-| Sobek | `github.com/grafana/sobek v0.0.0-20260708062710-267a0e055bb4` | 160 |
+| moejs | 2026-11-29 snapshot | 1,442 |
+| moejs + JIT (baseline) | 2026-11-29 snapshot | 2,486 |
+| moejs + JIT (tier D) | 2026-11-29 snapshot | 3,367 |
+| go-quickjs | github.com/go-quickjs/go-quickjs v0.28.0 | 1,045 |
+| modernc | modernc.org/quickjs v0.25.0 | 330 |
+| goant | github.com/robomotionio/goant v0.2.1 | 226 |
+| goja | github.com/dop251/goja v0.0.0-20261020172427-7b1a02208696 | 172 |
+| Sobek | github.com/grafana/sobek v0.0.0-20260708062710-267a0e055bb4 | 167 |
+| QuickJS (C) | 2026-06-04 | 1,064 |
 
-8 个程序各自的得分，取每个引擎总分居中的那一轮；每个总分都是它那一列的几何平均：
+每列均来自该引擎总分居中的一轮，总分是 8 项得分的几何平均：
 
-| 程序 | moejs | go-quickjs | modernc | goant | goja | Sobek | QuickJS（C） |
-|---|--:|--:|--:|--:|--:|--:|--:|
-| Richards | 1,019 | 581 | 199 | 140 | 142 | 143 | 779 |
-| DeltaBlue | 826 | 588 | 220 | 145 | 161 | 162 | 696 |
-| Crypto | 1,056 | 933 | 199 | 142 | 69.9 | 69.5 | 883 |
-| RayTrace | 1,361 | 1,033 | 403 | 179 | 147 | 142 | 1,248 |
-| EarleyBoyer | 2,003 | 1,221 | 530 | 281 | 237 | 232 | 1,655 |
-| RegExp | 1,097 | 843 | 140 | 178 | 146 | 141 | 319 |
-| Splay | 2,697 | 1,586 | 923 | 821 | 527 | 487 | 2,546 |
-| NavierStokes | 2,422 | 1,844 | 491 | 275 | 118 | 118 | 1,949 |
-| **总分** | **1,429** | **999** | **323** | **222** | **163** | **160** | **1,058** |
+| 程序 | moejs | moejs + JIT (baseline) | moejs + JIT (tier D) | go-quickjs | modernc | goant | goja | Sobek | QuickJS (C) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| Richards | 930 | 2,118 | 2,496 | 584 | 200 | 140 | 143 | 144 | 774 |
+| DeltaBlue | 901 | 1,428 | 1,818 | 597 | 218 | 148 | 165 | 168 | 703 |
+| Crypto | 1,020 | 2,321 | 6,571 | 934 | 200 | 143 | 71.1 | 70.8 | 884 |
+| RayTrace | 1,376 | 2,697 | 2,877 | 1,070 | 409 | 183 | 154 | 153 | 1,246 |
+| EarleyBoyer | 2,049 | 3,310 | 3,298 | 1,283 | 545 | 294 | 259 | 254 | 1,667 |
+| RegExp | 1,179 | 1,214 | 1,205 | 975 | 141 | 182 | 154 | 155 | 317 |
+| Splay | 2,768 | 3,368 | 3,072 | 1,768 | 1,028 | 843 | 590 | 472 | 2,665 |
+| NavierStokes | 2,372 | 5,696 | 15,768 | 1,843 | 495 | 275 | 127 | 126 | 1,945 |
+| **总分** | **1,442** | **2,486** | **3,367** | **1,045** | **330** | **226** | **172** | **167** | **1,064** |
 
-moejs 得分是 C QuickJS 的 1.35 倍。另一次固定运行全部 8 个程序的测试中，耗时从 v0.1.0-alpha.11 的 41.55 秒降至 14.29 秒，速度为原来的 2.9 倍。复现方法见 [V8 套件测试框架](../bench/race/README.md)。得分存在 `docs/assets/v8-bench.json`，`uv run --no-project --with matplotlib==3.11.2 bench/scripts/v8_chart.py` 先核对每个总分和它的各程序得分，再重画这张图（`--table` 打印上面的表格）。
+默认解释器得分是 QuickJS (C) 的 1.36 倍。JIT 是单独的可选配置。原始三轮结果在 `docs/assets/v8-bench-runs.jsonl`，绘图输入在 `docs/assets/v8-bench.json`。`bench/scripts/v8_chart.py --table` 输出本表并校验总分。
 
 ## Intl
 
@@ -239,7 +266,67 @@ go run ./cmd/pluginbench -engine moejs -scenario agent100k -workers 8
 
 `bench/scripts/plugin_ab.sh <base> <head>` 先确认两边结果相同，再用两个 git 版本或两份检出的 moejs 跑这些场景。C 版 QuickJS 和 quickjs-ng 两列来自一个不在仓库里的 C 宿主程序。
 
+11 月 29 日的图使用 `bench/scripts/readme_bench.py`，轮换顺序运行现有 suite 和 plugin runner。
+V8 runner 使用 Go 1.27.2、`CGO_ENABLED=0`、`-trimpath`，moejs 加 `-tags purego`，
+JIT runner 再加 `moejs_jit`。Plugin runner 使用 Go 1.26.6、`CGO_ENABLED=1`（供 quickjs-go 使用）、
+`-trimpath`、`-ldflags=-funcalign=64`，只有 JIT runner 加 `-tags moejs_jit`。
+Plugin 计时沿用 CPU 0–7、`GOMAXPROCS=8` 和 1/8/32 并发；固定 CPU 与内存 canary 的
+最低吞吐分别为 211,000 和 440 请求/秒。V8 使用 CPU 10、`GOMAXPROCS=1`。
+每个完整轮次持有同一个锁，编译和正确性检查在计时轮次之外使用 CPU 0–9、11–19 和 24–47。Runner 接收 binary、suite、scenario、
+C host 和固定内存 canary 的路径，参数见 `--help`。
+原始插件测量和输出校验和分别在 `docs/assets/plugin-bench.jsonl` 和
+`docs/assets/plugin-bench-checks.jsonl`。C host 和校准过的参考 binary 与此前插件图一样，来自 repository 外。
+
+用现有 chart scripts 绘制两种语言的图：
+
+```sh
+uv run --no-project --with matplotlib==3.11.2 bench/scripts/v8_chart.py
+uv run --no-project --with matplotlib==3.11.2 bench/scripts/plugin_chart.py docs/assets/plugin-bench.jsonl
+```
+
 ## PGO
 
 `default.pgo` 以整套钩子负载录制（在 `bench/` 中运行 `go run -trimpath ./cmd/pgo` 重新生成）。Go 只会自动使用 main 包目录下的
 `default.pgo`，因此嵌入方需要传入 `-pgo=<moejs 路径>/default.pgo`，或把该文件复制到自己的 main 包目录。
+
+## JIT（可选）
+
+JIT 仍处于实验阶段，只存在于用 `go build -tags moejs_jit` 编译的宿主程序中
+（amd64 和 arm64）。这样的构建默认开启 JIT；用 `MOEJS_JIT=0` 启动宿主即可关闭，
+也可以在创建第一个 `Runtime` 之前调用 `moejs.SetJIT(false)`（或 `true`）。
+此后 `SetJIT` 不再改变任何设置，只返回当前状态；`moejs.JITEnabled()` 报告该状态。
+不带此 tag 时两者都返回 `false`。带此 tag 的构建包含少量汇编，
+并在运行时生成机器码，不需要 cgo。环境变量在 package 初始化时读取一次，早于 `main`。
+
+| 设置 | 默认值 | 作用 |
+|---|---|---|
+| `MOEJS_JIT` | 开启 | `0` 关闭 JIT；其他值保持开启。 |
+| `MOEJS_JIT_THRESHOLD` | `1000` | 编译前的调用次数；含向后跳转的函数使用此阈值的六十四分之一。`0` 在首次调用时编译符合条件的函数。 |
+| `MOEJS_JIT_OPT` | 开启 | `0` 关闭优化层 tier D，仅使用 baseline JIT。 |
+| `MOEJS_JIT_STATS` | 关闭 | `1` 开启诊断计数，并向 stderr 输出编译进度；`2` 还按位置统计退出次数。 |
+| `MOEJS_JIT_WBEXIT` | 关闭 | `1` 在 GC 标记期间退出到 Go 写入堆指针，不使用缓冲写屏障。 |
+| `MOEJS_JIT_NOLIGHT` | 空 | 调试选项：`all` 或逗号分隔的 opcode 名称强制完整退出，不使用轻量 helper。 |
+
+其他诊断开关通常无需设置：`MOEJS_JIT_PERFMAP=1` 写入 `/tmp/perf-<pid>.map`；
+`MOEJS_JIT_DUMP=<dir>` 还会写入机器码文件（开启 stats 时输出 tier D 诊断；
+值为 `2` 时增加拒绝编译的详情，同时以 `2` 为目录名）。
+`MOEJS_JIT_NOMERGE=1` 禁用 guard 和 load 合并，`MOEJS_JIT_DFUNC=1`
+开启整函数 D region，`MOEJS_JIT_STRICT=1` 使优化编译器的 panic 向外传播。
+
+可执行内存 backend 支持 Linux、macOS、FreeBSD 和 Windows 的 amd64、arm64。
+arm64 仅在 QEMU 下测试过。其他平台或禁止分配可执行内存的系统使用解释器。
+JIT 不支持启用 hardened runtime 的 macOS 应用和 iOS。
+
+每个进程映射的机器码内存上限为 256 MiB，没有单独的已编译函数数量上限，
+也没有公开的内存上限设置。template tree 被回收时释放机器码。
+编译后的 frame 最多支持 256 个寄存器，每个函数最多有 16 个 D region。
+设置了内存限制的 runtime 不进入 D region。阈值过低时，编译开销可能超过
+执行节省的时间，尤其是只运行一次的脚本。
+
+V8 suite v7，测量会话始于 2026-11-29：单核，3 轮，保留每个配置总分居中的那轮。
+默认解释器得分 **1,442**，baseline JIT **2,486（1.72×）**，
+baseline JIT + tier D **3,367（2.33×）**。Splay 得分随 GC 阶段变化。
+这些结果不代表短插件调用的收益；插件基准单独测量了这些负载。
+
+8 并发时，JIT 让小调用的吞吐提高 10.5%（不拷贝输入）和 11.4%（拷贝输入），但让大型 agent 请求的吞吐分别降低 5.4% 和 5.1%。agent 负载频繁回退到 Go，处理动态属性写入、迭代和 builtin，这些开销超过了机器码节省的时间。
+可运行的示例见 [guide](guide.zh_CN.md#jit可选)。

@@ -337,7 +337,9 @@ func (r *Realm) staticsMatch() (*regexpStatics, error) {
 	}
 	s, c, at := st.lastS, st.lastC, st.lastAt
 	var sub reSubject
-	r.initRegExpSubject(&sub, s, c)
+	if !jitBuilt || !jitRegExpSubject(&sub, s, c) {
+		r.initRegExpSubject(&sub, s, c)
+	}
 	var m []int
 	var err error
 	switch {
