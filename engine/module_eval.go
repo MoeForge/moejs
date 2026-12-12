@@ -86,8 +86,8 @@ func (r *Realm) modules() *moduleMap {
 // its local exports (GraphBinding reads the others), and the promise of
 // the evaluation when it is asynchronous (top-level await in the graph),
 // which the job queue's drain before an outermost EvaluateGraph returns
-// may have settled. The promise is already rejected when the entry's own
-// top level threw before it first awaited. The error is that of a
+// may have settled. Reevaluation returns the same promise. A throw before
+// the entry's first await rejects it during that drain. The error is that of a
 // synchronous evaluation, which r caches for every module it failed: a
 // later evaluation of one of them returns it again. An interrupt is
 // cached that way too in each module whose evaluation it stops after an
@@ -120,11 +120,6 @@ func (r *Realm) EvaluateGraph(g *ModuleGraph) (*ModuleEnv, *Object, error) {
 	}
 	menv := &ModuleEnv{Env: entry.env, module: entry.code.Module}
 	p, err := r.evaluateModule(entry)
-	if p != nil && entry.body != nil {
-		if state, _, _ := entry.body.PromiseResult(); state == PromiseRejected {
-			p = entry.body
-		}
-	}
 	return menv, p, r.ReleaseJobs(err)
 }
 
