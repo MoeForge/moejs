@@ -644,6 +644,10 @@ Importing the `moejs` package installs the compiler that `eval`, the
 function can call `EvalScript` on the `*Realm` it receives to run a classic
 script from a string, like test262's `$262.evalScript`.
 
+A compilation failure from `EvalScript` returns a `SyntaxError` exception.
+`Exception.CompileError` returns the compiler's diagnostic, including its
+source location when available.
+
 A direct `eval` sees the caller's bindings, including a module's imports.
 Stack traces show the evaluating script or module as the source of the
 evaluated code and of the functions it creates. `import()` in that code also
