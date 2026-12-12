@@ -58,6 +58,43 @@ func TestGoStringZeroCopy(t *testing.T) {
 	assert.Equal(t, g, got)
 }
 
+func TestStringUTF8(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text *String
+		want string
+	}{
+		{"ASCII", FromGoString("abc"), "abc"},
+		{"lazy UTF-8", FromGoString("中文😀"), "中文😀"},
+		{"UTF-16", FromUTF16([]uint16{0xD83D, 0xDE00, 0xD800, 'a', 0xDC00}), "😀�a�"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.text.UTF8()
+			require.Equal(t, tc.want, string(got))
+			clear(got)
+			require.Equal(t, tc.want, tc.text.GoString())
+		})
+	}
+}
+
+var utf8BytesSink []byte
+
+func BenchmarkStringUTF8(b *testing.B) {
+	text := FromUTF16(utf16.Encode([]rune(strings.Repeat("中文😀", 1024))))
+	b.Run("ViaGoString", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			utf8BytesSink = []byte(text.GoString())
+		}
+	})
+	b.Run("Direct", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			utf8BytesSink = text.UTF8()
+		}
+	})
+}
+
 func TestGoStringLoneSurrogates(t *testing.T) {
 	cases := []struct {
 		name string

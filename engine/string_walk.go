@@ -260,13 +260,11 @@ outer:
 	return -1
 }
 
-// ropeGoString is GoString of the rope s with a UTF-16 leaf, encoding its
-// leaves to UTF-8 without the flat copy of its units: one pass measures the
-// result, the next writes it. ok is false when every leaf is ASCII, whose
-// flattened bytes are the Go string itself, or the rope is too deep.
+// ropeUTF8 measures and encodes the leaves of s without flattening.
+// It returns false for an all-ASCII rope or when the walk exceeds its depth limit.
 //
 //go:noinline
-func ropeGoString(s *String) (string, bool) {
+func ropeUTF8(s *String) ([]byte, bool) {
 	var w ropeWalk
 	w.next = s
 	var v String
@@ -274,7 +272,7 @@ func ropeGoString(s *String) (string, bool) {
 	for {
 		f, ok := w.leaf(&v)
 		if !ok {
-			return "", false
+			return nil, false
 		}
 		if f == nil {
 			break
@@ -290,7 +288,7 @@ func ropeGoString(s *String) (string, bool) {
 		n += k
 	}
 	if !wide {
-		return "", false
+		return nil, false
 	}
 	n += loneLen(hi)
 	b := make([]byte, 0, n)
@@ -313,7 +311,7 @@ func ropeGoString(s *String) (string, bool) {
 	if hi != 0 {
 		b = utf8.AppendRune(b, utf8.RuneError)
 	}
-	return bytesString(b), true
+	return b, true
 }
 
 // loneLen is the length of what a pending high surrogate hi (0 for none)

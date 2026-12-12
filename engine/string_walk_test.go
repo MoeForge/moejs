@@ -92,6 +92,7 @@ func TestRopeWalk(t *testing.T) {
 				require.Equal(t, hasSubstringAt(flat, x, from), hasSubstringAt(s, x, from))
 			}
 			require.Equal(t, want, s.GoString())
+			require.Equal(t, want, string(s.UTF8()))
 		}
 	}
 }
