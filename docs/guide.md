@@ -159,6 +159,10 @@ a script can catch that: `repeat`, `padStart` and `padEnd`, `new
 ArrayBuffer`, typed array constructors, `btoa`, `escape`, `toBase64` and
 `toHex`.
 
+For a typed array backing store refused by the budget, Go callers can use
+`errors.Is(err, engine.ErrAllocationLimit)`. The script receives a
+`RangeError` and can continue if it catches the error.
+
 Between measurements the count is of allocation: nothing a request frees is
 taken off until the runtime measures. It covers objects,
 the storage their properties and elements grow into, strings, `Map` and

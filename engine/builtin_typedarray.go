@@ -496,7 +496,9 @@ func (r *Realm) allocTypedArray(proto *Object, kind elemType, n int64) (*Object,
 	}
 	size := int(n) << elemShift[kind]
 	if r.overBudget(size) {
-		return nil, r.RangeError("Invalid typed array length: %d", n)
+		o := r.NewError(KindRangeError, "Invalid typed array length: %d", n)
+		o.ErrorData().hostErr = ErrAllocationLimit
+		return nil, &Exception{Value: ObjectValue(o)}
 	}
 	buf := r.newBufferObject(r.binaryIntr().ArrayBufferPrototype, ClassArrayBuffer, r.newBytes(size, size), -1)
 	return r.newTypedArrayObject(proto, kind, buf, 0, size), nil

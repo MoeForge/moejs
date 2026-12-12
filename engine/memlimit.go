@@ -65,6 +65,10 @@ import (
 // with.
 var ErrMemoryLimit = errors.New("memory limit exceeded")
 
+// ErrAllocationLimit is the cause of a typed array RangeError when the
+// requested backing store would exceed the realm's remaining budget.
+var ErrAllocationLimit = errors.New("allocation exceeds remaining memory budget")
+
 // MemoryLimitError is the value a realm interrupts itself with when what
 // it allocated since the last reset, plus what the last measurement found
 // it retains (RebaseAllocation), passes its memory limit, and the error of

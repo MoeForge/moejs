@@ -103,6 +103,30 @@ func TestMemoryLimitRopeOtherGoroutine(t *testing.T) {
 	assert.GreaterOrEqual(t, r.Stats().AllocatedBytes-before, int64(1<<17))
 }
 
+func TestTypedArrayAllocationLimitCause(t *testing.T) {
+	r := NewRealmWith(RealmOptions{MemoryLimit: 2 << 20})
+	_, err := runScriptValue(t, r, "new Uint8Array(1 << 22)")
+	require.ErrorIs(t, err, ErrAllocationLimit)
+	require.NotErrorIs(t, err, ErrMemoryLimit)
+	require.Zero(t, r.Stats().MemoryLimitHits)
+
+	_, err = runScriptValue(t, r, "new Uint8Array(2 ** 32)")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrAllocationLimit)
+
+	_, err = runScriptValue(t, r, `
+		try { new Uint8Array(1 << 22) }
+		catch (e) {
+			if (!(e instanceof RangeError)) throw new Error("expected RangeError");
+			throw e;
+		}
+	`)
+	require.ErrorIs(t, err, ErrAllocationLimit)
+	v, err := runScriptValue(t, r, "new Uint8Array(3).length")
+	require.NoError(t, err)
+	require.Equal(t, "3", v.String())
+}
+
 // TestMemoryLimitPreChecks: the producers that know their size first throw
 // their RangeError for a size past the budget, which the script catches,
 // and fill reserves its storage before it allocates it.

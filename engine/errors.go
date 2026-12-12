@@ -91,8 +91,9 @@ func (e *Exception) Message() string {
 
 // Unwrap returns the Go error a native function returned when the thrown
 // value is the Error built for it (see hostErrorValue), so errors.Is and
-// errors.As see through a throw that JavaScript did not replace; for a
-// RangeError of a value nested too deep, ErrTooDeep.
+// errors.As see through a throw that JavaScript did not replace.
+// It also returns ErrTooDeep for excessive nesting and ErrAllocationLimit
+// when the memory budget refuses a typed array allocation.
 func (e *Exception) Unwrap() error {
 	if !e.Value.IsObject() {
 		return nil
