@@ -20,6 +20,13 @@ type Options struct {
 	MutableIntrinsics bool
 	// TimeZone is the local time zone of Date; nil means time.Local.
 	TimeZone *time.Location
+	// Clock is the current time the runtime's JavaScript reads: Date.now(),
+	// new Date(), Date() called as a function, and an Intl.DateTimeFormat's
+	// format and formatToParts given an undefined time. nil means time.Now.
+	// A constant function makes the runtime deterministic, so a host that
+	// replays an edit log gets the same results; a host can also advance a
+	// clock of its own between calls. Realm.SetNow changes it later.
+	Clock func() time.Time
 	// Locale is the default locale of Intl and of the toLocaleString
 	// methods, a BCP 47 language tag such as "zh-CN"; "" or a tag that is
 	// not well-formed means "en-US" (engine.RealmOptions).
@@ -96,7 +103,7 @@ func JITEnabled() bool { return engine.JITEnabled() }
 
 // NewRuntime creates a runtime.
 func NewRuntime(opts Options) *Runtime {
-	rt := &Runtime{realm: engine.NewRealmWith(engine.RealmOptions{SharedIntrinsics: !opts.MutableIntrinsics, TimeZone: opts.TimeZone, Locale: opts.Locale, MaxDynamicSource: opts.MaxDynamicSource, DisableDynamicCode: opts.DisableDynamicCode, MemoryLimit: opts.MemoryLimit})}
+	rt := &Runtime{realm: engine.NewRealmWith(engine.RealmOptions{SharedIntrinsics: !opts.MutableIntrinsics, TimeZone: opts.TimeZone, Clock: opts.Clock, Locale: opts.Locale, MaxDynamicSource: opts.MaxDynamicSource, DisableDynamicCode: opts.DisableDynamicCode, MemoryLimit: opts.MemoryLimit})}
 	if opts.Importer != nil {
 		rt.realm.SetImportHooks(opts.Importer.engineHooks())
 	}
