@@ -2033,3 +2033,59 @@ key sets with 8,192 keys in total. When a cache is full, the runtime empties
 it, and it refills with what is in use. A shape holds its first 8 transitions
 strongly and the rest weakly, so the garbage collector frees the shapes of
 data-keyed objects along with the objects.
+
+## JIT (optional)
+
+The JIT is experimental and only in hosts built with
+`go build -tags moejs_jit` (amd64 and arm64). In such a build it is on by
+default; start the host with `MOEJS_JIT=0` to turn it off, or call
+`moejs.SetJIT(false)` (or `true`) before creating the first `Runtime`.
+After that, `SetJIT` changes nothing and returns the current state;
+`moejs.JITEnabled()` reports it. Without the tag both report `false`.
+The tagged build contains a small amount of assembly and generates machine
+code at runtime; it does not need cgo. Environment settings are read once
+at package initialization, before `main`.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `MOEJS_JIT` | on | `0` disables the JIT; any other value leaves it on. |
+| `MOEJS_JIT_THRESHOLD` | `1000` | Calls before compilation; functions with backward jumps use one sixty-fourth of this threshold. `0` compiles eligible functions on their first call. |
+| `MOEJS_JIT_OPT` | on | `0` disables the optimizing tier D, leaving the baseline JIT. |
+| `MOEJS_JIT_STATS` | off | `1` enables diagnostic counters and compilation progress on stderr; `2` also counts exits by site. |
+| `MOEJS_JIT_WBEXIT` | off | `1` uses exits to Go for heap pointer stores during GC marking instead of the buffered write barrier. |
+| `MOEJS_JIT_NOLIGHT` | empty | Debugging: `all` or comma-separated opcode names force full exits instead of light helpers. |
+
+Further diagnostic switches, normally left unset: `MOEJS_JIT_PERFMAP=1`
+writes `/tmp/perf-<pid>.map`; `MOEJS_JIT_DUMP=<dir>` also writes native code
+files (with stats enabled, it prints tier D diagnostics; `2` adds refusal
+details and is also the directory name). `MOEJS_JIT_NOMERGE=1` disables
+merging guards and loads, `MOEJS_JIT_DFUNC=1` enables whole-function D
+regions, and `MOEJS_JIT_STRICT=1` exposes optimizing compiler panics.
+
+Executable memory backends support Linux, macOS, FreeBSD and Windows on
+amd64 and arm64. arm64 has been tested only under QEMU. Other platforms,
+or systems that deny executable memory, use the interpreter. Hardened
+macOS applications and iOS are unsupported by the JIT.
+
+Mapped code memory is capped at 256 MiB per process, with no separate
+compiled-function count cap or public setting for the memory cap. Code is
+released when its template tree is collected. Compiled frames support up
+to 256 registers and each function has at most 16 D regions. A runtime
+with a memory limit does not enter D regions. Low thresholds can spend
+more time compiling than they save, especially when scripts run once.
+
+V8 suite v7, session started on 2026-11-29: single core, 3 rounds, keeping each
+configuration's run with the median total. The default interpreter scored
+**1,442**, baseline JIT **2,486 (1.72×)**, and baseline JIT + tier D
+**3,367 (2.33×)**. Splay's score moves with GC phase. These results do
+not predict short plugin-call performance; the plugin benchmark measures
+those workloads separately.
+
+At 8 workers, JIT increases small-call throughput by 10.5% without input copying and 11.4% with copying, but reduces large agent-request throughput by 5.4% and 5.1%, respectively. Frequent Go fallbacks for dynamic property writes, iteration and builtins cost more than the compiled code saves on the agent workload. See the [guide](guide.md#jit-optional)
+for a runnable example.
+
+Run the example from the repository root:
+
+```sh
+MOEJS_JIT=1 MOEJS_JIT_THRESHOLD=0 go test -tags moejs_jit -run '^Example_jit$' -v .
+```

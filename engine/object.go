@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"math"
 	"slices"
 	"sync/atomic"
 	"unsafe"
@@ -971,6 +972,70 @@ func (o *Object) toDictionaryIn(r *Realm, to *Shape, extra int) {
 	o.shape = to
 	o.slots = nil
 	o.flags |= flagDict
+}
+
+// protoDictMiss counts an inline cache fill refused at o, a holder in
+// dictionary mode (fillGetIC), when the JIT is on (jitProtoKeepShape): a
+// prototype past maxShapeProps whose properties the inline caches keep
+// asking for, past twice as many refusals as it has entries, goes back to
+// shape mode (toShapeChain), so that its methods are cached. Building such
+// a prototype costs what it does with the JIT off: a prototype nothing
+// reads through an inline cache stays a dictionary.
+func (r *Realm) protoDictMiss(o *Object) {
+	const want = flagIsPrototype | flagExtensible | flagDict
+	if o.flags&(want|flagFrozen|flagSealed|flagHasLazy|flagShared) != want || o.class != ClassObject {
+		return
+	}
+	d := o.dictTable()
+	x := d.index
+	if x == nil {
+		return // at most dictLinear entries: no prototype that outgrew its shape
+	}
+	if x.miss < math.MaxUint16 {
+		x.miss++
+	}
+	if int(x.miss) >= min(2*len(d.entries), math.MaxUint16) {
+		o.toShapeChain(r)
+	}
+}
+
+// toShapeChain moves o, an extensible ordinary object in dictionary mode,
+// back to shape mode: its named properties in their order, through the
+// tree's shapes up to maxShapeProps and an owned chain past them
+// (Shape.addOwned), which it keeps from then on (bitKeepShape: an add goes
+// on in the chain, a deletion before its end or a change of attributes
+// moves it to dictionary mode again). Its sparse elements and weak-side
+// entries stay in its dictProps. The entries array is dropped, not
+// written: a snapshot of its keys under way reads it as it was.
+func (o *Object) toShapeChain(r *Realm) {
+	d := o.dictTable()
+	s := r.rootShapeFor(o.Proto())
+	n := 0
+	for i := range d.entries {
+		if d.entries[i].live() {
+			n++
+		}
+	}
+	slots := make([]Value, 0, n)
+	for i := range d.entries {
+		e := &d.entries[i]
+		if !e.live() {
+			continue
+		}
+		if s.count < maxShapeProps {
+			s = s.addProperty(r, e.key, e.cell.attrs)
+		} else {
+			s = s.addOwned(r, e.key, e.cell.attrs)
+		}
+		slots = append(slots, e.cell.value)
+	}
+	r.charge(cap(slots) * valueSize)
+	d.entries, d.index = nil, nil
+	o.shape = s
+	o.slots = slots
+	o.flags &^= flagDict
+	o.bits |= bitKeepShape
+	r.bumpEpoch(o)
 }
 
 // --- indexed property storage ---------------------------------------------------

@@ -139,7 +139,7 @@ func nativeName(r *Realm, name *String) (*String, error) {
 // for natives, bound functions and code without a source.
 func functionSourceText(fn *Object) string {
 	fd := fn.FunctionData()
-	if fd == nil || fd.kind != FuncBytecode || fd.code == nil {
+	if fd == nil || !fd.isBytecode() || fd.code == nil {
 		return ""
 	}
 	return fd.code.SourceText()

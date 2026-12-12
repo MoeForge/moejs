@@ -181,12 +181,15 @@ export function adopt(n) {
 	p.then(v => log.push(v));
 }
 export function ticks(n) {
-	let first = 0, k = 0;
+	// The depth may change while the engine settles (a JIT tiers tick up
+	// and down in its first ticks), but must not grow with the chain: the
+	// deepest tick of the second half is no deeper than the first half's.
+	let first = 0, last = 0, k = 0;
 	function tick() {
 		const d = frames();
-		if (k === 0) first = d;
-		if (d !== first) { log.push("depth " + first + " -> " + d); return; }
-		if (++k < n) queueMicrotask(tick); else log.push("ticks " + k);
+		if (2 * k < n) first = Math.max(first, d); else last = Math.max(last, d);
+		if (++k < n) queueMicrotask(tick);
+		else log.push(last <= first ? "ticks " + k : "depth " + first + " -> " + last);
 	}
 	queueMicrotask(tick);
 }

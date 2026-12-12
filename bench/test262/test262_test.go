@@ -12,9 +12,11 @@ import (
 )
 
 var (
-	update   = flag.Bool("update", false, "rewrite baseline.txt and RESULTS.md from this run")
-	prefix   = flag.String("test262.prefix", "", "run only the tests whose path under test/ starts with this prefix")
-	failures = flag.Bool("test262.failures", false, "log every failing test with its error")
+	update     = flag.Bool("update", false, "rewrite baseline.txt and RESULTS.md from this run")
+	prefix     = flag.String("test262.prefix", "", "run only the tests whose path under test/ starts with this prefix")
+	failures   = flag.Bool("test262.failures", false, "log every failing test with its error")
+	resultsOut = flag.String("test262.results", "", "write every result to this file, one \"status<TAB>path<TAB>message\" line per run, sorted by path")
+	timeout    = flag.Duration("test262.timeout", 0, "the interrupt deadline of one test (default the runner's Timeout, 10 s)")
 )
 
 // newlyPassingShown bounds the list of newly passing tests in the log.
@@ -35,6 +37,9 @@ func checkoutDir() string {
 func TestTest262(t *testing.T) {
 	if testing.Short() {
 		t.Skip("test262 does not run under -short")
+	}
+	if *timeout > 0 {
+		Timeout = *timeout
 	}
 	root := checkoutDir()
 	if _, err := os.Stat(filepath.Join(root, "test")); err != nil {
@@ -81,6 +86,11 @@ func TestTest262(t *testing.T) {
 		}
 	}
 	t.Logf("%d tests in %v on %d workers: pass %d, fail %d, skip %d", len(results), wall.Round(time.Millisecond), workers, c.pass, c.fail, c.skip)
+	if *resultsOut != "" {
+		if err := writeResults(*resultsOut, results); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	baseline, err := readBaseline("baseline.txt", *prefix)
 	if err != nil && !*update {
@@ -151,4 +161,22 @@ func readBaseline(path, prefix string) ([]string, error) {
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// writeResults writes one line per result: pass, fail or skip, the path and
+// the first line of the message, tab-separated and sorted by path. The JIT's
+// test262 run (bench/scripts/jit_test262.sh) compares two such files.
+func writeResults(path string, results []Result) error {
+	lines := make([]string, 0, len(results))
+	for _, res := range results {
+		st := [...]string{Pass: "pass", Fail: "fail", Skip: "skip"}[res.Status]
+		msg, _, _ := strings.Cut(res.Message, "\n")
+		lines = append(lines, st+"\t"+res.Path+"\t"+strings.ReplaceAll(msg, "\t", " "))
+	}
+	slices.SortFunc(lines, func(a, b string) int {
+		_, pa, _ := strings.Cut(a, "\t")
+		_, pb, _ := strings.Cut(b, "\t")
+		return strings.Compare(pa, pb)
+	})
+	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
 }

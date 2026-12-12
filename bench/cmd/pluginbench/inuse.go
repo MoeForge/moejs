@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MoeForge/moejs/internal/jit/execmem"
 	"modernc.org/libc"
 )
 
@@ -17,7 +18,7 @@ import (
 // the output buffer and before the host releases anything of that call. With
 // all workers stopped there, a full GC leaves only live objects. The total is
 // the Go heap, C malloc (QuickJS through cgo) and the modernc libc allocator,
-// which needs the memory.counters build tag.
+// which needs the memory.counters build tag, plus mapped JIT code pages.
 
 var inuseSamples int
 
@@ -39,16 +40,16 @@ func parkPoint() {
 	<-g
 }
 
-type memSnap struct{ goLive, malloc, mallocMax, modernc uint64 }
+type memSnap struct{ goLive, malloc, mallocMax, modernc, executable uint64 }
 
-func (m memSnap) total() uint64 { return m.goLive + m.malloc + m.modernc }
+func (m memSnap) total() uint64 { return m.goLive + m.malloc + m.modernc + m.executable }
 
 func snap() memSnap {
 	runtime.GC()
 	s := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 	metrics.Read(s)
 	inUse, maxInUse := mallocStats()
-	return memSnap{goLive: s[0].Value.Uint64(), malloc: inUse, mallocMax: maxInUse, modernc: uint64(libc.MemStat().Bytes)}
+	return memSnap{goLive: s[0].Value.Uint64(), malloc: inUse, mallocMax: maxInUse, modernc: uint64(libc.MemStat().Bytes), executable: uint64(execmem.ReadStats().InUse)}
 }
 
 type inuseResult struct {
@@ -60,12 +61,13 @@ type inuseResult struct {
 	// Runtimes loaded and scenario read, before the first request.
 	IdleMiB float64 `json:"idle_mib"`
 	// Largest and smallest round, and the parts of the largest.
-	PeakMiB      float64 `json:"peak_mib"`
-	MinMiB       float64 `json:"min_mib"`
-	GoMiB        float64 `json:"go_mib"`
-	MallocMiB    float64 `json:"malloc_mib"`
-	ModerncMiB   float64 `json:"modernc_mib"`
-	MallocMaxMiB float64 `json:"malloc_max_mib"`
+	PeakMiB       float64 `json:"peak_mib"`
+	MinMiB        float64 `json:"min_mib"`
+	GoMiB         float64 `json:"go_mib"`
+	MallocMiB     float64 `json:"malloc_mib"`
+	ModerncMiB    float64 `json:"modernc_mib"`
+	ExecutableMiB float64 `json:"executable_mib"`
+	MallocMaxMiB  float64 `json:"malloc_max_mib"`
 }
 
 func inuse(f factory, reqs []request, workers int, warm, dur time.Duration) (inuseResult, error) {
@@ -139,6 +141,7 @@ func inuse(f factory, reqs []request, workers int, warm, dur time.Duration) (inu
 	if len(rounds) > 0 {
 		slices.SortFunc(rounds, func(a, b memSnap) int { return int(int64(a.total()) - int64(b.total())) })
 		p := rounds[len(rounds)-1]
+		r.ExecutableMiB = mib(p.executable)
 		r.PeakMiB, r.MinMiB = mib(p.total()), mib(rounds[0].total())
 		r.GoMiB, r.MallocMiB, r.ModerncMiB, r.MallocMaxMiB = mib(p.goLive), mib(p.malloc), mib(p.modernc), mib(p.mallocMax)
 	}

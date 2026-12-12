@@ -108,75 +108,102 @@ moejs vs Sobek, 100 iterations per operation:
 
 ## Plugin scenarios
 
-![moejs plugin benchmark](assets/plugin-bench.en.png)
 
-Throughput of new-api's plugin workloads on the engines a Go program can embed, with QuickJS called straight from C as a reference, measured on 2026-11-08 with moejs from the 2026-11-07 source. The chart shows requests per second at 8 workers and memory with one 8 MiB image at 32 workers; the tables below have every cell. `uv run --no-project --with matplotlib==3.11.2 bench/scripts/plugin_chart.py` redraws it from `docs/assets/plugin-bench.jsonl` (`--tables` prints the tables).
+The default moejs no-copy, 8 MiB image, 8-worker cell was unstable. Its median uses all 11 collected trials (three original trials, five automatic retries, and one complete three-trial recheck), rather than discarding the slower attempts. All other throughput cells use three trials. The protocol, binaries, warmup, duration and canary limits were unchanged.
 
-- Intel Xeon E5-2699A v4 (Broadwell, 2.4 GHz), a KVM guest with 24 vCPUs, one thread per core and 16 MiB L3, with the benchmark pinned to 8 of the vCPUs (taskset 0-7, GOMAXPROCS=8), Debian 13, Go 1.26.6, gcc 14.2.
-- One runtime per worker. A call hands JSON bytes to the engine to parse, calls the plugin, and serializes the result into bytes the host owns. Each run warms up for 2 s and measures 6 s (small and agent requests) or 8 s (large requests). Runs are sequential, the engine order changes for every cell, and every cell is the median of 3 runs.
+| Attempt | Start time (UTC+08:00) | req/s |
+|---|---|---:|
+| 1 | 2026-11-29T22:52:53.179434+08:00 | 560.377 |
+| 2 | 2026-11-29T23:17:28.785015+08:00 | 618.407 |
+| 3 | 2026-11-29T23:42:05.145710+08:00 | 609.154 |
+| 4 | 2026-11-29T23:57:57.473806+08:00 | 552.140 |
+| 5 | 2026-11-29T23:58:12.290683+08:00 | 565.684 |
+| 6 | 2026-11-29T23:58:27.103072+08:00 | 561.244 |
+| 7 | 2026-11-29T23:58:41.940701+08:00 | 563.148 |
+| 8 | 2026-11-29T23:58:56.850492+08:00 | 512.861 |
+| 9 | 2026-11-30T00:02:53.545476+08:00 | 598.719 |
+| 10 | 2026-11-30T00:03:08.329120+08:00 | 584.271 |
+| 11 | 2026-11-30T00:03:23.095402+08:00 | 581.806 |
+
+The complete V8 and plugin measurement session ran **2026-11-29 22:03 – 2026-11-30 00:03 (UTC+08:00)**. Charts use its start date, 2026-11-29; every row comes from this uninterrupted session.
+
+![moejs plugin benchmark: interpreter and optional JIT](assets/plugin-bench.en.png)
+
+Every row was remeasured in one session starting on 2026-11-29, including the default interpreter, optional JIT and all other engines. The chart shows throughput at 8 workers and memory at 32 workers. CPU placement, Go version and warm-up follow the previous plugin chart; the tables include every configuration.
+
+- Intel Xeon E5-2699A v4 (Broadwell, 2.4 GHz), a KVM guest with 48 vCPUs, one thread per core and 16 MiB L3, with the benchmark pinned to 8 of the vCPUs (taskset 0-7, GOMAXPROCS=8), Debian 13, Go 1.26.6, gcc 14.2.
+- One runtime per worker. A call hands JSON bytes to the engine to parse, calls the plugin, and serializes the result into bytes the host owns. Each run warms up for 2 s and measures 6 s (small and agent requests) or 8 s (large requests). Runs are sequential, the engine order changes for every cell, and throughput cells use the median of 3 runs, except the disclosed 11-trial image cell above.
 - Each run records competing CPU time on the benchmark's 8 pinned vCPUs; runs averaging more than a quarter of a core are repeated. A short CPU-bound canary gates every run; image throughput and memory measurements also require a memory-bound canary to pass, screening for load from other guests on the host. A run more than 5% slower than both other runs of its cell is repeated.
 - Small requests are 269 real calls to new-api's 10 task plugins. Agent requests are 8 different coding sessions of 100k tokens each (o200k_base): a system prompt, 12 tool definitions, a user task and the results of 67 to 102 tool calls (Go source, grep hits and test output). The agent plugin was written for this benchmark against the interface of new-api's task plugin buildSubmitRequest: it converts every message, renames the model, prefixes the system prompt, drops parameters and JSON Schema keywords the upstream rejects, and returns url, headers and body. Large requests take 25 MB in and 17 MB out.
-- Memory is the Go heap still live after a GC plus the bytes glibc malloc has in use, read while every worker is stopped right after its last call. It reports the largest of 5 snapshots, includes the 32 runtimes and leaves out garbage waiting for collection.
+- Memory is the Go heap still live after a GC plus the bytes glibc malloc has in use and mapped JIT code pages, read while every worker is stopped right after its last call. It reports the largest of 5 snapshots, includes the 32 runtimes and leaves out garbage waiting for collection.
 - quickjs-go v0.7.7 turns its goroutine check on by default, which reads a goroutine stack on every API call. The charts show both settings. Both serialize with JSON.stringify, because Value.JSONStringify leaks. Sobek is the 2026-07-08 version.
 - modernc.org/quickjs v0.25.0 is QuickJS translated to pure Go by the modernc toolchain, with no cgo. It has no JSON API, so the argument goes in as text that JSON.parse reads inside the engine, and JSON.stringify writes the result. It allocates through its own allocator, which gives no in-use figure, so it has no memory number.
 - The C hosts are built with gcc 14.2: QuickJS 2026-06-04 with -O2, quickjs-ng 0.15.1 (the copy shipped in quickjs-go) with -O3.
 - ParseJSONString reads the caller's string in place, so the caller must not change those bytes while the call's values are in use.
+- JIT rows use `-tags moejs_jit` with the JIT on (the default), the default threshold of 1000 and tier D enabled. Input copying matches the corresponding default row. One timing lock covers each complete round. Memory runs warm for 2 s and report the peak of 5 snapshots over 3 s.
 
-Requests per second, median of 3 runs:
+At 8 workers, JIT increases small-call throughput by 10.5% without input copying and 11.4% with copying, but reduces large agent-request throughput by 5.4% and 5.1%, respectively. Frequent Go fallbacks for dynamic property writes, iteration and builtins cost more than the compiled code saves on the agent workload.
 
-| Scenario | Workers | moejs (no copy) | moejs | Sobek | QuickJS pure Go (modernc) | quickjs-go (default) | quickjs-go (check off) | QuickJS (C) | quickjs-ng (C) |
-|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| Small requests | 1 | 32,723 | 32,208 | 4,198 | 8,767 | 5,365 | 12,356 | 28,021 | 13,585 |
-| Small requests | 8 | 207,896 | 195,365 | 20,809 | 40,981 | 4,613 | 85,604 | 223,283 | 108,490 |
-| Small requests | 32 | 208,255 | 198,909 | 21,270 | 37,935 | 4,566 | 83,542 | 222,275 | 107,070 |
-| Agent requests, 100k tokens | 1 | 963 | 878 | 83 | 92 | 131 | 133 | 255 | 186 |
-| Agent requests, 100k tokens | 8 | 5,874 | 4,582 | 496 | 361 | 924 | 957 | 2,053 | 1,480 |
-| Agent requests, 100k tokens | 32 | 6,407 | 5,104 | 488 | 341 | 869 | 928 | 1,967 | 1,424 |
-| One 8 MiB image | 1 | 91.5 | 59.6 | 2.1 | 2.5 | 4.7 | 4.9 | 8.6 | 9.4 |
-| One 8 MiB image | 8 | 578 | 204 | 15.7 | 12.4 | 34.9 | 34.6 | 67.2 | 69.1 |
-| One 8 MiB image | 32 | 648 | 211 | 15.8 | 13.5 | 34.1 | 34.9 | 65.7 | 65.2 |
-| Eight 1 MiB images | 1 | 86.1 | 59.3 | 2.2 | 2.5 | 4.9 | 4.7 | 8.6 | 8.5 |
-| Eight 1 MiB images | 8 | 525 | 199 | 16.0 | 12.4 | 34.4 | 34.6 | 66.5 | 62.7 |
-| Eight 1 MiB images | 32 | 625 | 202 | 16.2 | 12.6 | 34.0 | 33.9 | 64.7 | 65.0 |
 
-Memory in use at 32 workers, MiB (modernc has no in-use figure):
+Requests per second, median of 3 runs (11 for the disclosed unstable image cell):
 
-| Scenario | moejs (no copy) | moejs | Sobek | QuickJS pure Go (modernc) | quickjs-go (default) | quickjs-go (check off) | QuickJS (C) | quickjs-ng (C) |
-|---|--:|--:|--:|--:|--:|--:|--:|--:|
-| One 8 MiB image | 380 | 1,148 | 1,101 | — | 1,111 | 1,110 | 1,138 | 1,140 |
-| Eight 1 MiB images | 362 | 1,130 | 1,104 | — | 1,110 | 1,111 | 1,138 | 1,141 |
+| Scenario | Workers | moejs (no copy) | moejs | moejs + JIT (no copy) | moejs + JIT | Sobek | QuickJS pure Go (modernc) | quickjs-go (default) | quickjs-go (check off) | QuickJS (C) | quickjs-ng (C) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| Small requests | 1 | 32,718 | 31,965 | 37,837 | 36,852 | 4,259 | 8,876 | 5,315 | 12,007 | 27,930 | 13,542 |
+| Small requests | 8 | 209,123 | 195,739 | 231,033 | 218,101 | 20,854 | 41,433 | 4,616 | 84,826 | 222,136 | 108,431 |
+| Small requests | 32 | 208,431 | 198,700 | 227,090 | 214,912 | 21,687 | 39,155 | 4,747 | 83,307 | 220,279 | 108,241 |
+| Agent requests, 100k tokens | 1 | 969 | 896 | 917 | 849 | 85 | 93 | 133 | 135 | 256 | 186 |
+| Agent requests, 100k tokens | 8 | 5,969 | 4,651 | 5,649 | 4,413 | 504 | 375 | 930 | 968 | 2,040 | 1,472 |
+| Agent requests, 100k tokens | 32 | 6,438 | 5,268 | 6,075 | 4,964 | 494 | 344 | 889 | 947 | 2,008 | 1,459 |
+| One 8 MiB image | 1 | 89.5 | 60.4 | 87.4 | 60.6 | 2.1 | 2.6 | 4.9 | 4.9 | 8.6 | 9.5 |
+| One 8 MiB image | 8 | 566 | 275 | 574 | 275 | 16.0 | 13.0 | 35.9 | 35.7 | 67.2 | 71.2 |
+| One 8 MiB image | 32 | 679 | 298 | 680 | 293 | 15.9 | 13.9 | 36.4 | 36.1 | 66.7 | 69.3 |
+| Eight 1 MiB images | 1 | 88.7 | 60.1 | 86.7 | 60.5 | 2.2 | 2.5 | 4.9 | 4.9 | 8.6 | 8.6 |
+| Eight 1 MiB images | 8 | 593 | 270 | 592 | 272 | 16.1 | 12.7 | 36.1 | 35.9 | 66.9 | 64.6 |
+| Eight 1 MiB images | 32 | 667 | 295 | 671 | 290 | 16.6 | 13.1 | 35.7 | 35.9 | 66.6 | 69.7 |
+
+Memory in use at 32 workers, MiB, including JIT code; modernc has no in-use figure:
+
+| Scenario | moejs (no copy) | moejs | moejs + JIT (no copy) | moejs + JIT | Sobek | QuickJS pure Go (modernc) | quickjs-go (default) | quickjs-go (check off) | QuickJS (C) | quickjs-ng (C) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| One 8 MiB image | 379 | 1,147 | 379 | 891 | 1,100 | — | 1,109 | 1,109 | 1,138 | 1,140 |
+| Eight 1 MiB images | 361 | 1,129 | 361 | 874 | 1,104 | — | 1,109 | 1,109 | 1,138 | 1,141 |
 
 ## General JavaScript: V8 benchmark suite v7
 
-![moejs on the V8 benchmark suite v7](assets/v8-bench.en.png)
+![V8 benchmark suite v7: interpreter and optional JIT](assets/v8-bench.en.png)
 
-The suite's own `run.js` score, higher is better, measured on 2026-11-07 with moejs from the 2026-11-07 source on a Xeon E5-2699A v4 KVM guest (24 vCPUs, one thread per core, 16 MiB L3), using Go 1.27.2 and moejs built with `-tags purego`, `CGO_ENABLED=0`. Each engine ran single-threaded on its own pinned vCPU with `GOMAXPROCS=1`; scores are medians of 3 runs with rotating engine order. Up to 8 runs ran in parallel on separate vCPUs after a check found that parallel execution moved each engine's score by at most 0.8%.
+Every engine was remeasured in the same session starting on 2026-11-29 using the suite's own `run.js` score. Xeon E5-2699A v4 KVM guest, 48 vCPUs, one thread per core, 16 MiB L3; Go 1.27.2. Engines run sequentially on CPU 10 with `GOMAXPROCS=1`, holding the timing lock for each complete round. Engine order rotates over 3 rounds. Each column keeps the run with the median total, including that run's eight program scores.
+
+Go runners use `CGO_ENABLED=0` and `-trimpath`. moejs uses `-tags purego`; the JIT rows additionally use `moejs_jit` and start with `MOEJS_JIT=1`. Baseline sets `MOEJS_JIT_OPT=0`, tier D sets `1`; both keep the default threshold of 1000. Other engines use their default interpreter configurations.
 
 | Engine | Version | Score |
 |---|---|--:|
-| **moejs** | the 2026-11-07 source | **1,429** |
-| QuickJS (C) | `2026-06-04` | 1,058 |
-| go-quickjs | `github.com/go-quickjs/go-quickjs v0.28.0` | 999 |
-| modernc | `modernc.org/quickjs v0.25.0` | 323 |
-| goant | `github.com/robomotionio/goant v0.2.1` | 222 |
-| goja | `github.com/dop251/goja v0.0.0-20261020172427-7b1a02208696` | 163 |
-| Sobek | `github.com/grafana/sobek v0.0.0-20260708062710-267a0e055bb4` | 160 |
+| moejs | 2026-11-29 snapshot | 1,442 |
+| moejs + JIT (baseline) | 2026-11-29 snapshot | 2,486 |
+| moejs + JIT (tier D) | 2026-11-29 snapshot | 3,367 |
+| go-quickjs | github.com/go-quickjs/go-quickjs v0.28.0 | 1,045 |
+| modernc | modernc.org/quickjs v0.25.0 | 330 |
+| goant | github.com/robomotionio/goant v0.2.1 | 226 |
+| goja | github.com/dop251/goja v0.0.0-20261020172427-7b1a02208696 | 172 |
+| Sobek | github.com/grafana/sobek v0.0.0-20260708062710-267a0e055bb4 | 167 |
+| QuickJS (C) | 2026-06-04 | 1,064 |
 
-Scores of the eight programs, from each engine's run with the median total; every total is the geometric mean of its column:
+Each column comes from its engine's median-total run; every total is the geometric mean of its eight scores:
 
-| Program | moejs | go-quickjs | modernc | goant | goja | Sobek | QuickJS (C) |
-|---|--:|--:|--:|--:|--:|--:|--:|
-| Richards | 1,019 | 581 | 199 | 140 | 142 | 143 | 779 |
-| DeltaBlue | 826 | 588 | 220 | 145 | 161 | 162 | 696 |
-| Crypto | 1,056 | 933 | 199 | 142 | 69.9 | 69.5 | 883 |
-| RayTrace | 1,361 | 1,033 | 403 | 179 | 147 | 142 | 1,248 |
-| EarleyBoyer | 2,003 | 1,221 | 530 | 281 | 237 | 232 | 1,655 |
-| RegExp | 1,097 | 843 | 140 | 178 | 146 | 141 | 319 |
-| Splay | 2,697 | 1,586 | 923 | 821 | 527 | 487 | 2,546 |
-| NavierStokes | 2,422 | 1,844 | 491 | 275 | 118 | 118 | 1,949 |
-| **Total** | **1,429** | **999** | **323** | **222** | **163** | **160** | **1,058** |
+| Program | moejs | moejs + JIT (baseline) | moejs + JIT (tier D) | go-quickjs | modernc | goant | goja | Sobek | QuickJS (C) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| Richards | 930 | 2,118 | 2,496 | 584 | 200 | 140 | 143 | 144 | 774 |
+| DeltaBlue | 901 | 1,428 | 1,818 | 597 | 218 | 148 | 165 | 168 | 703 |
+| Crypto | 1,020 | 2,321 | 6,571 | 934 | 200 | 143 | 71.1 | 70.8 | 884 |
+| RayTrace | 1,376 | 2,697 | 2,877 | 1,070 | 409 | 183 | 154 | 153 | 1,246 |
+| EarleyBoyer | 2,049 | 3,310 | 3,298 | 1,283 | 545 | 294 | 259 | 254 | 1,667 |
+| RegExp | 1,179 | 1,214 | 1,205 | 975 | 141 | 182 | 154 | 155 | 317 |
+| Splay | 2,768 | 3,368 | 3,072 | 1,768 | 1,028 | 843 | 590 | 472 | 2,665 |
+| NavierStokes | 2,372 | 5,696 | 15,768 | 1,843 | 495 | 275 | 127 | 126 | 1,945 |
+| **Total** | **1,442** | **2,486** | **3,367** | **1,045** | **330** | **226** | **172** | **167** | **1,064** |
 
-moejs scores 1.35× C QuickJS. In a separate fixed run of all eight programs, it takes 14.29 s against v0.1.0-alpha.11's 41.55 s, a 2.9× speed-up. See [the V8 suite harness](../bench/race/README.md) to reproduce the measurements. `docs/assets/v8-bench.json` holds the scores, and `uv run --no-project --with matplotlib==3.11.2 bench/scripts/v8_chart.py` checks the totals against their programs and redraws the chart (`--table` prints the table above).
+The default interpreter scores 1.36× QuickJS (C). JIT is a separate opt-in configuration. `docs/assets/v8-bench-runs.jsonl` retains all three rounds; `docs/assets/v8-bench.json` is the chart input. `bench/scripts/v8_chart.py --table` prints this table and validates the totals.
 
 ## Intl
 
@@ -273,6 +300,28 @@ two git revisions or checkouts, after checking that both return the same
 results. The C QuickJS and quickjs-ng columns come from a C host that is not
 in the repository.
 
+The November 29 charts use `bench/scripts/readme_bench.py` to run the
+existing suite and plugin runners in rotated rounds. V8 runners use Go
+1.27.2, `CGO_ENABLED=0`, `-trimpath`, and `-tags purego` for moejs; add
+`moejs_jit` for its tagged runner. Plugin runners use Go 1.26.6,
+`CGO_ENABLED=1` (for quickjs-go), `-trimpath`, `-ldflags=-funcalign=64`,
+and only the JIT runner adds `-tags moejs_jit`. Plugin timing retains
+CPUs 0–7, `GOMAXPROCS=8`, and 1/8/32 workers. The fixed CPU and memory
+canaries require 211,000 and 440 requests/s, respectively. V8 runs on CPU
+10 with `GOMAXPROCS=1`. One lock covers each full round; compilation and
+checks run outside timing rounds on CPUs 0–9, 11–19 and 24–47. The runner accepts the binary, suite, scenario,
+C-host and fixed memory-canary paths; `--help` lists the arguments. Raw
+plugin measurements and output checksums are in `docs/assets/plugin-bench.jsonl`
+and `docs/assets/plugin-bench-checks.jsonl`. The C hosts and the calibrated
+reference binary are external inputs, as in the earlier plugin chart.
+
+Render both languages with the existing chart scripts:
+
+```sh
+uv run --no-project --with matplotlib==3.11.2 bench/scripts/v8_chart.py
+uv run --no-project --with matplotlib==3.11.2 bench/scripts/plugin_chart.py docs/assets/plugin-bench.jsonl
+```
+
 ## PGO
 
 `default.pgo` is recorded from the whole hook workload
@@ -280,3 +329,53 @@ in the repository.
 `default.pgo` automatically only in the main package's directory, so an
 embedding program passes `-pgo=<path to moejs>/default.pgo` or copies the
 profile into its own main package.
+
+## JIT (optional)
+
+The JIT is experimental and only in hosts built with
+`go build -tags moejs_jit` (amd64 and arm64). In such a build it is on by
+default; start the host with `MOEJS_JIT=0` to turn it off, or call
+`moejs.SetJIT(false)` (or `true`) before creating the first `Runtime`.
+After that, `SetJIT` changes nothing and returns the current state;
+`moejs.JITEnabled()` reports it. Without the tag both report `false`.
+The tagged build contains a small amount of assembly and generates machine
+code at runtime; it does not need cgo. Environment settings are read once
+at package initialization, before `main`.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `MOEJS_JIT` | on | `0` disables the JIT; any other value leaves it on. |
+| `MOEJS_JIT_THRESHOLD` | `1000` | Calls before compilation; functions with backward jumps use one sixty-fourth of this threshold. `0` compiles eligible functions on their first call. |
+| `MOEJS_JIT_OPT` | on | `0` disables the optimizing tier D, leaving the baseline JIT. |
+| `MOEJS_JIT_STATS` | off | `1` enables diagnostic counters and compilation progress on stderr; `2` also counts exits by site. |
+| `MOEJS_JIT_WBEXIT` | off | `1` uses exits to Go for heap pointer stores during GC marking instead of the buffered write barrier. |
+| `MOEJS_JIT_NOLIGHT` | empty | Debugging: `all` or comma-separated opcode names force full exits instead of light helpers. |
+
+Further diagnostic switches, normally left unset: `MOEJS_JIT_PERFMAP=1`
+writes `/tmp/perf-<pid>.map`; `MOEJS_JIT_DUMP=<dir>` also writes native code
+files (with stats enabled, it prints tier D diagnostics; `2` adds refusal
+details and is also the directory name). `MOEJS_JIT_NOMERGE=1` disables
+merging guards and loads, `MOEJS_JIT_DFUNC=1` enables whole-function D
+regions, and `MOEJS_JIT_STRICT=1` exposes optimizing compiler panics.
+
+Executable memory backends support Linux, macOS, FreeBSD and Windows on
+amd64 and arm64. arm64 has been tested only under QEMU. Other platforms,
+or systems that deny executable memory, use the interpreter. Hardened
+macOS applications and iOS are unsupported by the JIT.
+
+Mapped code memory is capped at 256 MiB per process, with no separate
+compiled-function count cap or public setting for the memory cap. Code is
+released when its template tree is collected. Compiled frames support up
+to 256 registers and each function has at most 16 D regions. A runtime
+with a memory limit does not enter D regions. Low thresholds can spend
+more time compiling than they save, especially when scripts run once.
+
+V8 suite v7, session started on 2026-11-29: single core, 3 rounds, keeping each
+configuration's run with the median total. The default interpreter scored
+**1,442**, baseline JIT **2,486 (1.72×)**, and baseline JIT + tier D
+**3,367 (2.33×)**. Splay's score moves with GC phase. These results do
+not predict short plugin-call performance; the plugin benchmark measures
+those workloads separately.
+
+At 8 workers, JIT increases small-call throughput by 10.5% without input copying and 11.4% with copying, but reduces large agent-request throughput by 5.4% and 5.1%, respectively. Frequent Go fallbacks for dynamic property writes, iteration and builtins cost more than the compiled code saves on the agent workload. See the [guide](guide.md#jit-optional)
+for a runnable example.

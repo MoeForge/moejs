@@ -66,6 +66,9 @@ func (r *Realm) fillGetIC(e *ICEntry, o *Object, key PropertyKey) {
 	depth := 0
 	for holder := o; holder != nil; holder = holder.Proto() {
 		if holder.flags&flagDict != 0 || holder.class == ClassProxy || depth > 255 {
+			if jitBuilt && jitProtoKeepShape && holder.flags&flagDict != 0 {
+				r.protoDictMiss(holder)
+			}
 			return
 		}
 		if key == lengthKey && (holder.class == ClassArray || holder.class == ClassString) {

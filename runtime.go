@@ -81,6 +81,19 @@ type Runtime struct {
 	argStack []Value
 }
 
+// SetJIT turns the optional JIT on or off for the whole process and
+// reports whether it is on. A host built with -tags moejs_jit (amd64 or
+// arm64) has the JIT on by default; the environment variable MOEJS_JIT=0
+// turns it off at startup, and SetJIT overrides that.
+//
+// Call it before the first Runtime is created: once one exists, SetJIT
+// changes nothing and returns the current state. It returns false in a
+// build without the tag and where the system gives no executable memory.
+func SetJIT(on bool) bool { return engine.SetJIT(on) }
+
+// JITEnabled reports whether the JIT is on: false without -tags moejs_jit.
+func JITEnabled() bool { return engine.JITEnabled() }
+
 // NewRuntime creates a runtime.
 func NewRuntime(opts Options) *Runtime {
 	rt := &Runtime{realm: engine.NewRealmWith(engine.RealmOptions{SharedIntrinsics: !opts.MutableIntrinsics, TimeZone: opts.TimeZone, Locale: opts.Locale, MaxDynamicSource: opts.MaxDynamicSource, DisableDynamicCode: opts.DisableDynamicCode, MemoryLimit: opts.MemoryLimit})}

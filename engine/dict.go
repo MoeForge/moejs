@@ -56,7 +56,10 @@ const dictLinear = 8
 type dictIndex struct {
 	slots []uint32
 	shift uint8 // 64 - log2(len(slots))
-	dead  int32 // deleted entries left in entries
+	// miss counts the inline cache fills refused at the object as the
+	// holder of a property (Realm.protoDictMiss), saturating.
+	miss uint16
+	dead int32 // deleted entries left in entries
 }
 
 // dictIndexSize is what an index costs besides its slots.

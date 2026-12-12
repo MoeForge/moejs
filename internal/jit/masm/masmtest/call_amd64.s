@@ -1,0 +1,73 @@
+//go:build moejs_jit
+
+#include "textflag.h"
+
+// Generated from the register maps of internal/jit/amd64 (regMap).
+// func call(code uintptr, st *State)
+TEXT ·call(SB), 0, $16-16
+	MOVQ	st+8(FP), R10
+	MOVQ	0(R10), AX
+	MOVQ	8(R10), DX
+	MOVQ	16(R10), CX
+	MOVQ	24(R10), BX
+	MOVQ	32(R10), SI
+	MOVQ	40(R10), DI
+	MOVQ	48(R10), R8
+	MOVQ	56(R10), R9
+	MOVQ	64(R10), R15
+	MOVQ	72(R10), R12
+	MOVQ	80(R10), R13
+	MOVSD	192(R10), X0
+	MOVSD	200(R10), X1
+	MOVSD	208(R10), X2
+	MOVSD	216(R10), X3
+	MOVSD	224(R10), X4
+	MOVSD	232(R10), X5
+	MOVSD	240(R10), X6
+	MOVSD	248(R10), X7
+	MOVSD	256(R10), X8
+	MOVSD	264(R10), X9
+	MOVSD	272(R10), X10
+	MOVSD	280(R10), X11
+	MOVSD	288(R10), X12
+	MOVSD	296(R10), X13
+	// Canaries in the registers masm must never write: BP (Go's frame
+	// pointer, saved in this frame's local slot) and X15 (ABIInternal's
+	// zero register).
+	MOVQ	BP, 0(SP)
+	MOVQ	$0x5a5a00005a5a0002, R11
+	MOVQ	R11, X15
+	MOVQ	$0x5a5a00005a5a0001, BP
+	MOVQ	code+0(FP), R11
+	CALL	R11
+	MOVQ	st+8(FP), R10
+	MOVQ	BP, 432(R10)
+	MOVQ	X15, 440(R10)
+	MOVQ	0(SP), BP
+	XORPS	X15, X15
+	MOVQ	AX, 0(R10)
+	MOVQ	DX, 8(R10)
+	MOVQ	CX, 16(R10)
+	MOVQ	BX, 24(R10)
+	MOVQ	SI, 32(R10)
+	MOVQ	DI, 40(R10)
+	MOVQ	R8, 48(R10)
+	MOVQ	R9, 56(R10)
+	MOVQ	R15, 64(R10)
+	MOVQ	R12, 72(R10)
+	MOVQ	R13, 80(R10)
+	MOVSD	X0, 192(R10)
+	MOVSD	X1, 200(R10)
+	MOVSD	X2, 208(R10)
+	MOVSD	X3, 216(R10)
+	MOVSD	X4, 224(R10)
+	MOVSD	X5, 232(R10)
+	MOVSD	X6, 240(R10)
+	MOVSD	X7, 248(R10)
+	MOVSD	X8, 256(R10)
+	MOVSD	X9, 264(R10)
+	MOVSD	X10, 272(R10)
+	MOVSD	X11, 280(R10)
+	MOVSD	X12, 288(R10)
+	MOVSD	X13, 296(R10)
+	RET

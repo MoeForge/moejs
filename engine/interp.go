@@ -127,11 +127,17 @@ func newMetaSlab(code *bytecode.Function, ownRoot bool) *metaSlab {
 		nf++
 		nk += len(f.Children)
 		nc += len(f.Consts)
+		if jitBuilt {
+			nc++ // the hidden slot of the JIT's state past the constants (jitFuncOf)
+		}
 		for _, c := range f.Children {
 			count(c)
 		}
 	}
 	count(code)
+	if jitBuilt {
+		nc++ // a spare Value at the end: every function's constants start inside the slab (values)
+	}
 	if ownRoot {
 		nf--
 	}
@@ -161,6 +167,13 @@ func (sl *metaSlab) children(n int) []*funcMeta {
 }
 
 func (sl *metaSlab) values(n int) []Value {
+	if jitBuilt {
+		// The JIT's slot (jitSlotOf), then the constants, which start
+		// inside the slab even when there are none (its spare Value).
+		c := unsafe.Slice(&sl.consts[1], n)
+		sl.consts = sl.consts[n+1:]
+		return c
+	}
 	c := sl.consts[:n:n]
 	sl.consts = sl.consts[n:]
 	return c
@@ -227,7 +240,7 @@ func (r *Realm) fillMeta(m *funcMeta, code *bytecode.Function, root *funcMeta, n
 		}
 		prepareSharedString(m.name)
 	}
-	if n := len(code.Consts); n > 0 {
+	if n := len(code.Consts); n > 0 || jitBuilt {
 		m.consts = sl.values(n)
 		m.keys = constKeys(m.consts)
 	}
@@ -472,6 +485,9 @@ func (r *Realm) newClosure(code *bytecode.Function, meta *funcMeta, env *Env, th
 	o.flags = flagExtensible
 	setData(o, kindFunction, fd)
 	fd.kind = FuncBytecode
+	if jitBuilt {
+		fd.kind = jitClosureKind(code, meta)
+	}
 	fd.realm = r
 	fd.name = meta.name
 	fd.code = code
@@ -536,6 +552,9 @@ func (r *Realm) errForeignFrame() error {
 
 // interpConstruct implements [[Construct]] for bytecode functions.
 func interpConstruct(r *Realm, fn *Object, fd *FunctionData, args []Value, newTarget *Object) (Value, error) {
+	if jitBuilt && fd.kind == funcJIT {
+		return r.jitConstruct(fn, fd, args, newTarget)
+	}
 	if fd.code.NewTarget {
 		return r.constructNT(fn, fd, args, newTarget)
 	}

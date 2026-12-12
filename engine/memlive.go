@@ -865,9 +865,9 @@ func (r *Realm) holds(i int, next *Object, atCheck bool) bool {
 		}
 		fd := callee.FunctionData()
 		if next == nil && !atCheck {
-			return fd == nil || fd.kind != FuncBytecode
+			return fd == nil || !fd.isBytecode()
 		}
-		return fd == nil || fd.kind != FuncBytecode && !fd.isMeasurable()
+		return fd == nil || !fd.isBytecode() && !fd.isMeasurable()
 	}
 	return false
 }

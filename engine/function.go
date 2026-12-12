@@ -114,7 +114,12 @@ func (fd *FunctionData) setCtor(ctor NativeCtor) {
 }
 
 // Kind returns the dispatch kind.
-func (fd *FunctionData) Kind() FuncKind { return fd.kind }
+func (fd *FunctionData) Kind() FuncKind {
+	if jitBuilt && fd.kind == funcJIT {
+		return FuncBytecode // a closure the JIT runs is a bytecode function to the host
+	}
+	return fd.kind
+}
 
 // Code returns the compiled template for bytecode functions.
 func (fd *FunctionData) Code() *bytecode.Function { return fd.code }
@@ -125,12 +130,12 @@ func (fd *FunctionData) Env() *Env { return fd.env }
 // ThisValue returns the lexically captured this of an arrow function (the
 // bound this of a bound function).
 func (fd *FunctionData) ThisValue() Value {
-	switch fd.kind {
-	case FuncBytecode:
+	switch {
+	case fd.isBytecode():
 		if fd.code.Kind != bytecode.KindArrow {
 			return Undefined() // its home object (HomeObject)
 		}
-	case FuncNativeData:
+	case fd.kind == FuncNativeData:
 		if _, ok := fd.nat().data.(*resolvingFns); ok {
 			return Undefined() // the promise it settles (resolvingFns)
 		}
@@ -140,7 +145,7 @@ func (fd *FunctionData) ThisValue() Value {
 
 // HomeObject returns the [[HomeObject]] of a method (nil otherwise).
 func (fd *FunctionData) HomeObject() *Object {
-	if fd.kind != FuncBytecode || fd.code.Kind == bytecode.KindArrow || !fd.thisValue.IsObject() {
+	if !fd.isBytecode() || fd.code.Kind == bytecode.KindArrow || !fd.thisValue.IsObject() {
 		return nil
 	}
 	return fd.thisValue.AsObject()
@@ -213,7 +218,7 @@ func (r *Realm) IsForeign(v Value) bool {
 		default:
 			return false
 		}
-		return fd != nil && fd.kind == FuncBytecode && fd.realm != r && fd.realm != nil
+		return fd != nil && fd.isBytecode() && fd.realm != r && fd.realm != nil
 	}
 }
 
@@ -521,6 +526,9 @@ func (r *Realm) CallObject(fn *Object, this Value, args []Value) (Value, error) 
 // bytecode): bound functions and data natives. The caller has counted the
 // call depth.
 func (r *Realm) callOther(fd *FunctionData, this Value, args []Value) (Value, error) {
+	if jitBuilt && fd.kind == funcJIT {
+		return r.jitCallOther(fd, this, args)
+	}
 	if fd.kind == FuncBound {
 		b := fd.bound()
 		return r.CallObject(b.target, fd.thisValue, appendArgs(b.args, args))
@@ -726,7 +734,7 @@ func (r *Realm) NewNativeConstructor(name *String, length int, call NativeFunc, 
 // other than an arrow function, which has none (its super is its
 // enclosing function's).
 func (fd *FunctionData) SetHomeObject(o *Object) {
-	if fd.kind != FuncBytecode || fd.code.Kind == bytecode.KindArrow {
+	if !fd.isBytecode() || fd.code.Kind == bytecode.KindArrow {
 		return
 	}
 	fd.thisValue = Undefined()

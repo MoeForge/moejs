@@ -605,7 +605,9 @@ func regexpSymSearch(r *Realm, rx *Object, str Value) (Value, error) {
 	}
 	if d := r.pristineRegExp(rx, rxExec); d != nil {
 		var sub reSubject
-		r.initRegExpSubject(&sub, s, d.c)
+		if !jitBuilt || !jitRegExpSubject(&sub, s, d.c) {
+			r.initRegExpSubject(&sub, s, d.c)
+		}
 		m, err := r.regexpMatchFrom(d.c, s, &sub, 0, d.c.flags.sticky)
 		if err != nil {
 			return Undefined(), err
