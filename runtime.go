@@ -244,6 +244,8 @@ func (rt *Runtime) loadGraph(m *Module, g *engine.ModuleGraph) (err error) {
 	if p != nil && err == nil {
 		if state, _, _ := p.PromiseResult(); state == engine.PromiseRejected {
 			err, p = r.ModuleEvaluationError(p, nil), nil
+		} else if early := r.GraphBodyRejection(g); early != nil {
+			err, p = early, nil
 		}
 	}
 	rt.failed = err

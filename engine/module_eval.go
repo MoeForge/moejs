@@ -160,6 +160,25 @@ func (r *Realm) GraphRan(g *ModuleGraph) bool {
 	return m != nil && m.ran
 }
 
+// GraphBodyRejection returns the rejection of g's async entry body if its
+// top level threw synchronously before its first await while jobs are held,
+// before the job queue drains and rejects the evaluation promise returned
+// by EvaluateGraph. It returns nil otherwise.
+func (r *Realm) GraphBodyRejection(g *ModuleGraph) error {
+	lz := r.lazy
+	if lz == nil || lz.modules == nil {
+		return nil
+	}
+	m := lz.modules.instances[g.records[0].key]
+	if m == nil || m.ran || m.body == nil {
+		return nil
+	}
+	if state, v, _ := m.body.PromiseResult(); state == PromiseRejected {
+		return r.Throw(v)
+	}
+	return nil
+}
+
 // instantiateGraph instantiates the modules of g that r has not, which
 // InitializeEnvironment does for each module in InnerModuleLinking, and
 // returns the entry's instance.
