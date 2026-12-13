@@ -212,8 +212,9 @@ type Options struct {
 	// exceeded, the loop interrupts the runtime with ErrTaskTimeout.
 	TaskTimeout time.Duration
 	// OnStop, for a loop started with Start, is called on the loop goroutine
-	// with the error that ended the run after scratch memory is released and
-	// before Stop or Terminate returns. It must not call Stop or Terminate.
+	// with the final error that ended the run before scratch memory is
+	// released and before Stop or Terminate returns. It must not call Stop
+	// or Terminate.
 	OnStop func(err error)
 	// ResetMemoryPerTask resets the budget of the runtime's MemoryLimit
 	// before each callback and task (Runtime.ResetAllocation), as before:
@@ -258,10 +259,10 @@ type Loop struct {
 	// goroutines posting tasks write all the time, starts at least a cache
 	// line after them (pad), so that it does not share one with them
 	// wherever the Loop lands.
-	rt          *moejs.Runtime
-	onError     func(error)
-	onStop      func(error)
-	taskTimeout time.Duration
+	rt        *moejs.Runtime
+	onError   func(error)
+	onStop    func(error)
+	taskWatch *taskWatchdog
 	// onIdle and onWake are Options.OnIdle and Options.OnWake, which wait
 	// reads where the loop would block.
 	onIdle func()
@@ -279,9 +280,6 @@ type Loop struct {
 	// err is the error that stops the running loop. Only the goroutine
 	// running the loop reads and writes it, after enter reset it.
 	err error
-	// taskContext is the active macrotask's deadline context while
-	// TaskTimeout is positive. Only the loop goroutine reads and writes it.
-	taskContext context.Context
 
 	// reg is the loop's registration of its roots with the runtime, made
 	// once the runtime has a memory limit (register) and removed once
@@ -326,8 +324,9 @@ type Loop struct {
 
 // run is one run of the loop, by Run or Start.
 type run struct {
-	done chan struct{} // closed when the run ended
-	err  error         // what ended it, set before done is closed
+	done    chan struct{} // closed when the run ended
+	err     error         // what ended it, set before done is closed
+	latched bool          // true once err is fixed before OnStop runs
 }
 
 // New creates a loop for rt and installs setTimeout, clearTimeout,
@@ -338,12 +337,18 @@ func New(rt *moejs.Runtime, opts Options) (*Loop, error) {
 		rt:           rt,
 		onError:      opts.OnError,
 		onStop:       opts.OnStop,
-		taskTimeout:  opts.TaskTimeout,
 		resetPerTask: opts.ResetMemoryPerTask,
 		epoch:        time.Now(),
 		wake:         make(chan struct{}, 1),
 		onIdle:       opts.OnIdle,
 		onWake:       opts.OnWake,
+	}
+	if opts.TaskTimeout > 0 {
+		l.taskWatch = &taskWatchdog{
+			l:         l,
+			timeout:   opts.TaskTimeout,
+			firedDone: make(chan struct{}, 1),
+		}
 	}
 	if err := l.install(); err != nil {
 		return nil, err
@@ -415,15 +420,17 @@ func (l *Loop) Start() error {
 		var err error
 		defer func() { l.exit(err) }()
 		err = l.loop()
-		l.rt.Realm().ReleaseScratch()
 		l.mu.Lock()
 		if l.terminated {
 			err = ErrTerminated
 		}
+		l.cur.err = err
+		l.cur.latched = true
 		l.mu.Unlock()
 		if l.onStop != nil {
 			l.onStop(err)
 		}
+		l.rt.Realm().ReleaseScratch()
 	}()
 	return nil
 }
@@ -727,7 +734,9 @@ func (l *Loop) exit(err error) {
 			l.reg.remove()
 			l.reg = nil
 		}
-		err = ErrTerminated
+		if !l.cur.latched {
+			err = ErrTerminated
+		}
 	} else {
 		// What the run's last batch of immediates and its settled
 		// promises still keep: a settled immediate its Immediate object,
@@ -739,7 +748,11 @@ func (l *Loop) exit(err error) {
 			l.compact()
 		}
 	}
-	l.cur.err = err
+	if l.cur.latched {
+		err = l.cur.err
+	} else {
+		l.cur.err = err
+	}
 	close(l.cur.done)
 	l.cur, l.background, l.stop, l.lastErr = nil, false, false, err
 	l.quit.Store(l.terminated)
@@ -906,7 +919,13 @@ func (l *Loop) runTasks() bool {
 		task := batch[i]
 		batch[i] = nil
 		i++
-		if l.fail(l.runTask(func() error { return task(l.rt) })) {
+		var err error
+		if l.taskWatch == nil {
+			err = task(l.rt)
+		} else {
+			err = l.runTaskTimeout(task)
+		}
+		if l.fail(err) {
 			return true
 		}
 	}
@@ -970,10 +989,11 @@ func (l *Loop) runImmediates() bool {
 
 // call calls a callback.
 func (l *Loop) call(fn, this moejs.Value, args []moejs.Value) error {
-	return l.runTask(func() error {
+	if l.taskWatch == nil {
 		_, err := l.rt.CallFunction(fn, this, args...)
 		return err
-	})
+	}
+	return l.callTimeout(fn, this, args)
 }
 
 // TaskContext returns the current macrotask's cancellation context when
@@ -981,31 +1001,146 @@ func (l *Loop) call(fn, this moejs.Value, args []moejs.Value) error {
 // and nil outside a callback or posted task (or when TaskTimeout <= 0).
 // Host functions called on the loop can share this deadline instead of
 // starting a fresh budget.
-func (l *Loop) TaskContext() context.Context { return l.taskContext }
-
-func (l *Loop) runTask(fn func() error) error {
-	if l.taskTimeout <= 0 {
-		return fn()
+func (l *Loop) TaskContext() context.Context {
+	w := l.taskWatch
+	if w == nil || !w.active {
+		return nil
 	}
-	deadline := time.Now().Add(l.taskTimeout)
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	l.taskContext = ctx
+	if w.ctx != nil {
+		return w.ctx
+	}
+	return w.ensureContext()
+}
+
+func (l *Loop) runTaskTimeout(task func(*moejs.Runtime) error) (err error) {
+	w := l.taskWatch
+	w.start()
 	defer func() {
-		cancel()
-		l.taskContext = nil
+		err = w.end(err)
 	}()
-	done := make(chan struct{})
-	timer := time.AfterFunc(time.Until(deadline), func() {
-		l.Interrupt(ErrTaskTimeout)
-		close(done)
-	})
+	return task(l.rt)
+}
+
+func (l *Loop) callTimeout(fn, this moejs.Value, args []moejs.Value) (err error) {
+	w := l.taskWatch
+	w.start()
 	defer func() {
-		// Join an already-fired interrupt before the runtime can be reused.
-		if !timer.Stop() {
-			<-done
+		err = w.end(err)
+	}()
+	_, err = l.rt.CallFunction(fn, this, args...)
+	return err
+}
+
+// taskWatchdog bounds each macrotask using a single reusable time.AfterFunc
+// timer and constructs TaskContext lazily on first use without spawning a
+// second timer. Because end() always stops the timer or joins onFire() before
+// returning, at most one onFire() invocation can ever be in flight.
+type taskWatchdog struct {
+	l         *Loop
+	timeout   time.Duration
+	timer     *time.Timer
+	firedDone chan struct{}
+
+	// active and deadline are written on the loop goroutine while the timer
+	// is stopped. ctx is written only on the loop goroutine (under mu when
+	// the timer may be running) and read by onFire under mu.
+	active   bool
+	deadline time.Time
+
+	mu    sync.Mutex
+	fired bool
+	ctx   *taskCtx
+}
+
+func (w *taskWatchdog) start() {
+	w.deadline = time.Now().Add(w.timeout)
+	w.fired = false
+	w.ctx = nil
+	w.active = true
+	if w.timer == nil {
+		w.timer = time.AfterFunc(w.timeout, w.onFire)
+	} else {
+		w.timer.Reset(w.timeout)
+	}
+}
+
+func (w *taskWatchdog) onFire() {
+	w.l.Interrupt(ErrTaskTimeout)
+	w.mu.Lock()
+	w.fired = true
+	c := w.ctx
+	w.mu.Unlock()
+	if c != nil {
+		c.cancel(context.DeadlineExceeded)
+	}
+	w.firedDone <- struct{}{}
+}
+
+func (w *taskWatchdog) end(err error) error {
+	fired := false
+	if !w.timer.Stop() {
+		<-w.firedDone
+		fired = true
+	}
+	c := w.ctx
+	w.ctx = nil
+	w.active = false
+	if c != nil && !fired {
+		c.cancel(context.Canceled)
+	}
+	if fired {
+		if _, ok := err.(*moejs.InterruptedError); !ok {
+			if ie := w.l.rt.Realm().CheckInterrupt(); ie != nil {
+				return ie
+			}
+			return &moejs.InterruptedError{Value: ErrTaskTimeout}
 		}
-	}()
-	return fn()
+	}
+	return err
+}
+
+func (w *taskWatchdog) ensureContext() context.Context {
+	c := &taskCtx{
+		deadline: w.deadline,
+		done:     make(chan struct{}),
+	}
+	w.mu.Lock()
+	fired := w.fired
+	w.ctx = c
+	w.mu.Unlock()
+	if fired {
+		c.cancel(context.DeadlineExceeded)
+	}
+	return c
+}
+
+// taskCtx is the lazy deadline-bearing context returned by Loop.TaskContext.
+// Cancellation is driven directly by taskWatchdog's single timer.
+type taskCtx struct {
+	deadline time.Time
+	done     chan struct{}
+	mu       sync.Mutex
+	err      error
+}
+
+func (c *taskCtx) Deadline() (time.Time, bool) { return c.deadline, true }
+func (c *taskCtx) Done() <-chan struct{}       { return c.done }
+func (c *taskCtx) Value(any) any               { return nil }
+
+func (c *taskCtx) Err() error {
+	c.mu.Lock()
+	err := c.err
+	c.mu.Unlock()
+	return err
+}
+
+func (c *taskCtx) cancel(err error) {
+	c.mu.Lock()
+	if c.err == nil {
+		c.err = err
+		close(c.done)
+	}
+	c.mu.Unlock()
 }
 
 // budget prepares the budget of the runtime's memory limit for the next
