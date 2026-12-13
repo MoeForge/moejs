@@ -38,7 +38,9 @@ type promiseIntrinsics struct {
 // promiseIntr returns the realm's promise intrinsics, defining Promise if
 // the realm has yet to (ensureLate).
 func (r *Realm) promiseIntr() *promiseIntrinsics {
-	r.lateAt(latePromise)
+	if r.coldGlobals&(1<<latePromise) != 0 || r.promise == nil {
+		r.resolveLateAt(latePromise)
+	}
 	return r.promise
 }
 

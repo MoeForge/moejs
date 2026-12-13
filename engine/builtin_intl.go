@@ -24,8 +24,6 @@ import (
 
 func init() { lateGlobal(StringKey(AtomIntl), installIntl) }
 
-var lateIntl = lateIndex(StringKey(AtomIntl))
-
 // intlDefaultLocale is DefaultLocale (ECMA-402 §6.2.3).
 const intlDefaultLocale = "en-US"
 
@@ -47,7 +45,9 @@ type intlIntrinsics struct {
 // intlIntr returns the realm's Intl intrinsics, defining the Intl group if
 // the realm has yet to.
 func (r *Realm) intlIntr() *intlIntrinsics {
-	r.lateAt(lateIntl)
+	if r.coldGlobals&(1<<lateIntl) != 0 || r.intl == nil {
+		r.resolveLateAt(lateIntl)
+	}
 	return r.intl
 }
 
