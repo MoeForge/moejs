@@ -1,4 +1,4 @@
-//go:build moejs_jit && (linux || darwin || freebsd) && arm64
+//go:build moejs_jit && (linux || freebsd) && arm64
 
 package execmem
 
