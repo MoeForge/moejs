@@ -1123,7 +1123,7 @@ to end. It returns what ended that run, as `Run` would: `nil`, the error
 that stopped it, the `*InterruptedError` of an interrupt or
 `ErrTerminated`. That is how a host learns of an error that stopped a loop
 started with `Start`. When `Options.OnStop` is set on a loop started with
-`Start`, it runs on the loop goroutine with that same final error after
+`Start`, it runs on the loop goroutine with that same final error before
 scratch memory is released and before `Stop` or `Terminate` returns, allowing
 loop-owned resources to be torn down synchronously on the owner goroutine.
 `StopNoWait` does not wait, so a callback on the loop

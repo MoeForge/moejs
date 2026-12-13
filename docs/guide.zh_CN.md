@@ -698,7 +698,7 @@ settle 函数 panic 的 promise 永远不会兑现。
 
 `Stop` 在当前回调结束后停止循环，并等到循环结束。它像 `Run` 一样返回结束这次运行的原因：`nil`、停止循环的错误、中断的
 `*InterruptedError` 或 `ErrTerminated`，宿主由此知道 `Start` 启动的循环因为什么错误停止。对 `Start` 启动的循环设置 `Options.OnStop`
-时，会在循环退出并释放临时缓冲后、`Stop` 或 `Terminate` 返回前，在循环 goroutine 上以同一最终错误调用该回调，方便宿主在所有权 goroutine
+时，会在循环退出后、释放临时缓冲以及 `Stop` 或 `Terminate` 返回前，在循环 goroutine 上以同一最终错误调用该回调，方便宿主在所有权 goroutine
 上同步清理资源。`StopNoWait` 不等待，所以循环上的回调可以调用它。
 `Stop` 和 `Terminate` 不能在循环上调用（传给 `Run` 的函数和 `OnStop` 也算在循环上），否则会等待自己。
 
