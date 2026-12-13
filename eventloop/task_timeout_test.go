@@ -2,6 +2,7 @@ package eventloop_test
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -239,4 +240,237 @@ func TestOnStop(t *testing.T) {
 		assert.ErrorIs(t, gotErr, eventloop.ErrTerminated)
 		assert.ErrorIs(t, e.loop.Stop(), eventloop.ErrTerminated)
 	})
+}
+
+// TestTaskTimeoutNotMaskedByHostError checks that a normal error returned by a
+// host function or posted task right after TaskTimeout fires cannot mask
+// ErrTaskTimeout, trigger OnError, or leave a stale interrupt after ClearInterrupt.
+func TestTaskTimeoutNotMaskedByHostError(t *testing.T) {
+	for _, withOnError := range []bool{false, true} {
+		name := "noOnError"
+		if withOnError {
+			name = "withOnError"
+		}
+		t.Run("callback/"+name, func(t *testing.T) {
+			var onErrorCalled atomic.Bool
+			opts := eventloop.Options{TaskTimeout: 30 * time.Millisecond}
+			if withOnError {
+				opts.OnError = func(error) { onErrorCalled.Store(true) }
+			}
+			e := newEnv(t, opts)
+			require.NoError(t, e.rt.SetGlobal("failAfterTimeout", moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
+				ctx := e.loop.TaskContext()
+				require.NotNil(t, ctx)
+				<-ctx.Done()
+				return moejs.Undefined(), errors.New("host failed after timeout")
+			})))
+			err := e.loop.Run(script(t, `setImmediate(() => { failAfterTimeout(); });`))
+			var ie *moejs.InterruptedError
+			require.ErrorAs(t, err, &ie)
+			require.ErrorIs(t, err, eventloop.ErrTaskTimeout)
+			assert.False(t, onErrorCalled.Load(), "timed-out task must not invoke OnError")
+
+			e.rt.ClearInterrupt()
+			assert.NoError(t, e.rt.Realm().CheckInterrupt())
+			assert.Equal(t, []string{"ok"}, e.run(t, `setImmediate(() => log("ok"));`))
+		})
+
+		t.Run("posted/"+name, func(t *testing.T) {
+			var onErrorCalled atomic.Bool
+			opts := eventloop.Options{TaskTimeout: 30 * time.Millisecond}
+			if withOnError {
+				opts.OnError = func(error) { onErrorCalled.Store(true) }
+			}
+			e := newEnv(t, opts)
+			require.True(t, eventloop.Post(e.loop, func(*moejs.Runtime) error {
+				ctx := e.loop.TaskContext()
+				require.NotNil(t, ctx)
+				<-ctx.Done()
+				return errors.New("posted task error after timeout")
+			}))
+			err := e.loop.Run(nil)
+			var ie *moejs.InterruptedError
+			require.ErrorAs(t, err, &ie)
+			require.ErrorIs(t, err, eventloop.ErrTaskTimeout)
+			assert.False(t, onErrorCalled.Load(), "timed-out posted task must not invoke OnError")
+
+			e.rt.ClearInterrupt()
+			assert.NoError(t, e.rt.Realm().CheckInterrupt())
+			assert.Equal(t, []string{"ok"}, e.run(t, `setImmediate(() => log("ok"));`))
+		})
+	}
+}
+
+// TestOnStopConcurrentTerminate checks that Terminate racing while OnStop is
+// running cannot cause Stop() and OnStop to observe different final errors,
+// and that Terminate waits for OnStop to finish.
+func TestOnStopConcurrentTerminate(t *testing.T) {
+	t.Run("clean stop", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var onStopErr error
+		var onStopDone atomic.Bool
+		e := newEnv(t, eventloop.Options{
+			OnStop: func(err error) {
+				onStopErr = err
+				close(entered)
+				<-release
+				onStopDone.Store(true)
+			},
+		})
+		require.NoError(t, e.loop.Start())
+
+		stopRes := make(chan error, 1)
+		go func() { stopRes <- e.loop.Stop() }()
+
+		<-entered
+		termDone := make(chan struct{})
+		go func() {
+			e.loop.Terminate()
+			close(termDone)
+		}()
+
+		// Give Terminate time to acquire l.mu and set l.terminated before releasing OnStop.
+		time.Sleep(15 * time.Millisecond)
+		select {
+		case <-termDone:
+			t.Fatal("Terminate returned before OnStop finished")
+		default:
+		}
+		close(release)
+
+		<-termDone
+		assert.True(t, onStopDone.Load())
+		stopErr := <-stopRes
+		assert.NoError(t, onStopErr)
+		assert.Equal(t, onStopErr, stopErr)
+		assert.ErrorIs(t, e.loop.Start(), eventloop.ErrTerminated)
+	})
+
+	t.Run("uncaught error", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var onStopErr error
+		e := newEnv(t, eventloop.Options{
+			OnStop: func(err error) {
+				onStopErr = err
+				close(entered)
+				<-release
+			},
+		})
+		require.NoError(t, e.loop.Start())
+		boom, err := moejs.CompileScript("boom.js", `setImmediate(() => { throw new Error("boom"); });`)
+		require.NoError(t, err)
+		require.True(t, e.loop.RunOnLoop(func(rt *moejs.Runtime) {
+			_, _ = rt.RunScript(boom)
+		}))
+
+		<-entered
+		termDone := make(chan struct{})
+		go func() {
+			e.loop.Terminate()
+			close(termDone)
+		}()
+		time.Sleep(15 * time.Millisecond)
+		close(release)
+		<-termDone
+
+		require.Error(t, onStopErr)
+		assert.Contains(t, onStopErr.Error(), "boom")
+		assert.Equal(t, onStopErr, e.loop.Stop())
+	})
+}
+
+// TestTaskContextSingleTimerAndReuse verifies single-timer lockstep
+// cancellation, lazy context caching, post-fire TaskContext(), and timer reuse
+// across many tasks without stale-generation misfires.
+func TestTaskContextSingleTimerAndReuse(t *testing.T) {
+	t.Run("lockstep and same instance", func(t *testing.T) {
+		e := newEnv(t, eventloop.Options{TaskTimeout: 30 * time.Millisecond})
+		var sameCtx, interruptedAtDone bool
+		require.NoError(t, e.rt.SetGlobal("checkLockstep", moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
+			c1 := e.loop.TaskContext()
+			c2 := e.loop.TaskContext()
+			sameCtx = (c1 == c2)
+			<-c1.Done()
+			interruptedAtDone = e.rt.Realm().Interrupted()
+			return moejs.Undefined(), nil
+		})))
+		err := e.loop.Run(script(t, `setImmediate(() => { checkLockstep(); });`))
+		var ie *moejs.InterruptedError
+		require.ErrorAs(t, err, &ie)
+		require.ErrorIs(t, err, eventloop.ErrTaskTimeout)
+		assert.True(t, sameCtx, "repeated TaskContext calls in one task must return the same context")
+		assert.True(t, interruptedAtDone, "runtime interrupt must already be set when TaskContext.Done closes")
+	})
+
+	t.Run("late TaskContext after timeout fired", func(t *testing.T) {
+		e := newEnv(t, eventloop.Options{TaskTimeout: 20 * time.Millisecond})
+		var lateErr error
+		require.NoError(t, e.rt.SetGlobal("sleepThenReadCtx", moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
+			time.Sleep(50 * time.Millisecond)
+			ctx := e.loop.TaskContext()
+			require.NotNil(t, ctx)
+			select {
+			case <-ctx.Done():
+				lateErr = ctx.Err()
+			default:
+				t.Error("expected late TaskContext to already be done")
+			}
+			return moejs.Undefined(), nil
+		})))
+		err := e.loop.Run(script(t, `setImmediate(() => { sleepThenReadCtx(); });`))
+		require.ErrorIs(t, err, eventloop.ErrTaskTimeout)
+		assert.ErrorIs(t, lateErr, context.DeadlineExceeded)
+	})
+
+	t.Run("timer reuse without stale misfires", func(t *testing.T) {
+		e := newEnv(t, eventloop.Options{TaskTimeout: 30 * time.Millisecond})
+		require.NoError(t, e.rt.SetGlobal("touchCtx", moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
+			ctx := e.loop.TaskContext()
+			require.NotNil(t, ctx)
+			require.NoError(t, ctx.Err())
+			return moejs.Undefined(), nil
+		})))
+		got := e.run(t, `
+let n = 0;
+function step() {
+	if (n % 5 === 0) touchCtx();
+	if (++n < 200) setImmediate(step);
+	else log(String(n));
+}
+setImmediate(step);
+`)
+		assert.Equal(t, []string{"200"}, got)
+
+		// Trigger a timeout, clear it, and run 50 more tasks to ensure no stale firing.
+		err := e.loop.Run(script(t, `setImmediate(() => { for (;;) {} });`))
+		require.ErrorIs(t, err, eventloop.ErrTaskTimeout)
+		e.rt.ClearInterrupt()
+		got = e.run(t, `
+let m = 0;
+function step2() {
+	if (++m < 50) setImmediate(step2);
+	else log("after:" + m);
+}
+setImmediate(step2);
+`)
+		assert.Equal(t, []string{"200", "after:50"}, got)
+	})
+}
+
+func TestTaskTimeoutPanicCleanup(t *testing.T) {
+	e := newEnv(t, eventloop.Options{TaskTimeout: 30 * time.Millisecond})
+	require.True(t, e.loop.RunOnLoop(func(*moejs.Runtime) {
+		require.NotNil(t, e.loop.TaskContext())
+		panic("boom")
+	}))
+	assert.PanicsWithValue(t, "boom", func() {
+		_ = e.loop.Run(nil)
+	})
+	assert.Nil(t, e.loop.TaskContext())
+	// Wait past TaskTimeout to prove the timer was stopped on panic unwind.
+	time.Sleep(50 * time.Millisecond)
+	assert.NoError(t, e.rt.Realm().CheckInterrupt())
+	assert.Equal(t, []string{"recovered"}, e.run(t, `setImmediate(() => log("recovered"));`))
 }
