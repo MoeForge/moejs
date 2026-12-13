@@ -2,9 +2,20 @@ package engine
 
 import (
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestArrayBufferLayout(t *testing.T) {
+	require.Equal(t, uintptr(40), unsafe.Sizeof(arrayBuffer{}), "arrayBuffer must stay 40 bytes")
+	require.Equal(t, uintptr(88), unsafe.Sizeof(bufferObject{}), "bufferObject must fit in the 96-byte size class")
+	require.Equal(t, uintptr(0), unsafe.Offsetof(arrayBuffer{}.data))
+	require.Equal(t, uintptr(24), unsafe.Offsetof(arrayBuffer{}.detachKey))
+	require.Equal(t, uintptr(32), unsafe.Offsetof(arrayBuffer{}.detached))
+	require.Equal(t, uintptr(33), unsafe.Offsetof(arrayBuffer{}.externallyAccounted))
+	require.Equal(t, uintptr(36), unsafe.Offsetof(arrayBuffer{}.max))
+}
 
 func TestHostArrayBufferAccounting(t *testing.T) {
 	const size = 1 << 20

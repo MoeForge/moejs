@@ -80,11 +80,11 @@ const maxBufferLength = 1<<31 - 1
 // [[ArrayBufferMaxByteLength]], -1 for a fixed-length buffer. A detached
 // buffer has no data; every access checks detached.
 type arrayBuffer struct {
-	data                []byte
-	max                 int
-	detached            bool
-	detachKey           *ArrayBufferDetachKey
-	externallyAccounted bool
+	data                []byte                // offset 0..24  (JIT ABDataPtr=0, ABDataLen=8)
+	detachKey           *ArrayBufferDetachKey // offset 24..32 (GC pointer scan stops at 32)
+	detached            bool                  // offset 32     (JIT ABDetached=32)
+	externallyAccounted bool                  // offset 33
+	max                 int32                 // offset 36..40
 }
 
 func (b *arrayBuffer) resizable() bool { return b.max >= 0 }
@@ -97,7 +97,7 @@ type bufferObject struct {
 
 // newBufferObject creates a buffer of class ClassArrayBuffer or
 // ClassSharedArrayBuffer with the given prototype and payload.
-func (r *Realm) newBufferObject(proto *Object, class Class, data []byte, maxLen int) *Object {
+func (r *Realm) newBufferObject(proto *Object, class Class, data []byte, maxLen int32) *Object {
 	r.markPrototype(proto)
 	bo := &bufferObject{buf: arrayBuffer{data: data, max: maxLen}}
 	r.chargeObject(unsafe.Sizeof(bufferObject{}))
@@ -134,7 +134,7 @@ func (r *Realm) allocateBuffer(newTarget, ctor, defaultProto *Object, class Clas
 	if length > maxBufferLength || maxLen > maxBufferLength || r.overBudget(int(length)) {
 		return nil, r.RangeError("Array buffer allocation failed")
 	}
-	return r.newBufferObject(proto, class, r.newBytes(int(length), int(length)), int(maxLen)), nil
+	return r.newBufferObject(proto, class, r.newBytes(int(length), int(length)), int32(maxLen)), nil
 }
 
 // newBytes returns a zeroed data block of length n and capacity c, aligned
@@ -487,7 +487,7 @@ func arrayBufferMaxByteLength(r *Realm, this Value, args []Value) (Value, error)
 		return Undefined(), err
 	}
 	if b.resizable() && !b.detached {
-		return IntValue(b.max), nil
+		return IntValue(int(b.max)), nil
 	}
 	return IntValue(len(b.data)), nil
 }
@@ -527,7 +527,7 @@ func arrayBufferResize(r *Realm, this Value, args []Value) (Value, error) {
 	if n > int64(b.max) {
 		return Undefined(), r.RangeError("ArrayBuffer.prototype.resize: invalid length %d", n)
 	}
-	data, err := r.resizeBytes(b.data, int(n), b.max)
+	data, err := r.resizeBytes(b.data, int(n), int(b.max))
 	if err != nil {
 		return Undefined(), err
 	}
@@ -640,7 +640,7 @@ func (r *Realm) arrayBufferCopyAndDetach(this, newLength Value, preserveResizabi
 		return Undefined(), err
 	}
 	b.data, b.detached = nil, true
-	return ObjectValue(r.newBufferObject(r.binaryIntr().ArrayBufferPrototype, ClassArrayBuffer, data, int(maxLen))), nil
+	return ObjectValue(r.newBufferObject(r.binaryIntr().ArrayBufferPrototype, ClassArrayBuffer, data, int32(maxLen))), nil
 }
 
 // --- SharedArrayBuffer ----------------------------------------------------------------
@@ -685,7 +685,7 @@ func sharedArrayBufferMaxByteLength(r *Realm, this Value, args []Value) (Value, 
 		return Undefined(), err
 	}
 	if b.resizable() {
-		return IntValue(b.max), nil
+		return IntValue(int(b.max)), nil
 	}
 	return IntValue(len(b.data)), nil
 }
@@ -706,7 +706,7 @@ func sharedArrayBufferGrow(r *Realm, this Value, args []Value) (Value, error) {
 	if n < int64(len(b.data)) || n > int64(b.max) {
 		return Undefined(), r.RangeError("SharedArrayBuffer.prototype.grow: invalid length %d", n)
 	}
-	data, err := r.resizeBytes(b.data, int(n), b.max)
+	data, err := r.resizeBytes(b.data, int(n), int(b.max))
 	if err != nil {
 		return Undefined(), err
 	}
