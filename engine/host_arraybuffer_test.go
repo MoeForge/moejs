@@ -48,10 +48,15 @@ func TestHostArrayBufferAccounting(t *testing.T) {
 				_, err := runScriptValue(t, r, expression)
 				require.Error(t, err, expression)
 			}
-			require.Error(t, r.DetachArrayBuffer(ObjectValue(buffer)))
-			require.Error(t, r.DetachArrayBufferWithKey(ObjectValue(buffer), otherKey))
+			require.ErrorContains(t, r.DetachArrayBuffer(ObjectValue(buffer)), "host detach key")
+			require.ErrorContains(t, r.DetachArrayBufferWithKey(ObjectValue(buffer), otherKey), "detach key mismatch")
 			require.NoError(t, r.DetachArrayBufferWithKey(ObjectValue(buffer), key))
 			require.Less(t, r.MeasureLive(nil), int64(size/2))
+
+			plain, err := r.NewArrayBuffer(make([]byte, 16))
+			require.NoError(t, err)
+			require.ErrorContains(t, r.DetachArrayBufferWithKey(ObjectValue(plain), key), "detach key mismatch")
+			require.NoError(t, r.DetachArrayBuffer(ObjectValue(plain)))
 		})
 	}
 }

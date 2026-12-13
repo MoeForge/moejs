@@ -201,7 +201,10 @@ func (r *Realm) DetachArrayBufferWithKey(v Value, key *ArrayBufferDetachKey) err
 	if v.IsObject() && v.AsObject().class == ClassArrayBuffer {
 		if b, ok := extDataOk(v.AsObject(), kindArrayBuffer); ok {
 			if b.detachKey != key {
-				return r.TypeError("ArrayBuffer has a host detach key")
+				if key == nil {
+					return r.TypeError("ArrayBuffer has a host detach key")
+				}
+				return r.TypeError("ArrayBuffer detach key mismatch")
 			}
 			b.data, b.detached = nil, true
 			return nil
