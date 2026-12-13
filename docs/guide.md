@@ -2001,8 +2001,11 @@ is flattened when needed, or a lazy string that keeps the UTF-8 or JSON
 text it came from and decodes it once, when its content is first read.
 Builtin property names are static atoms.
 
-`(*engine.String).UTF8()` returns independent bytes that a Go caller can
-modify. It uses the same replacement of lone surrogates as `GoString()`.
+`(*engine.String).UTF8()` returns a newly allocated, caller-owned UTF-8
+`[]byte` that can be modified freely (unlike `UTF16()`, which may share
+internal storage), and `(*engine.String).AppendUTF8(dst)` appends the
+same bytes into an existing buffer. Both replace lone surrogates with
+U+FFFD like `GoString()`.
 
 ### Locks
 

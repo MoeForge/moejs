@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/binary"
 	"hash/maphash"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"unicode/utf16"
@@ -264,7 +265,7 @@ func (s *String) GoString() string {
 	f := s
 	if s.needsFlat() {
 		if s.kind == strRope {
-			if b, ok := ropeUTF8(s); ok {
+			if b, ok := appendRopeUTF8(nil, s); ok {
 				return bytesString(b)
 			}
 		}
@@ -276,25 +277,40 @@ func (s *String) GoString() string {
 	return utf16ToGoString(f.units())
 }
 
-// UTF8 returns an independent, writable UTF-8 copy of s. Like GoString,
-// it replaces lone surrogates with U+FFFD.
+// UTF8 returns a newly allocated, caller-owned UTF-8 byte slice for s.
+// Unlike UTF16, the returned slice never aliases internal string storage
+// and may be modified freely. Like GoString, lone surrogates are replaced
+// with U+FFFD.
 func (s *String) UTF8() []byte {
+	if s.n == 0 {
+		return []byte{}
+	}
+	return s.AppendUTF8(nil)
+}
+
+// AppendUTF8 appends the UTF-8 encoding of s to dst and returns the
+// extended slice. Like GoString and UTF8, lone surrogates are replaced
+// with U+FFFD.
+func (s *String) AppendUTF8(dst []byte) []byte {
+	if s.n == 0 {
+		return dst
+	}
 	if g, ok := s.sourceUTF8(); ok {
-		return []byte(g)
+		return append(dst, g...)
 	}
 	f := s
 	if s.needsFlat() {
 		if s.kind == strRope {
-			if b, ok := ropeUTF8(s); ok {
+			if b, ok := appendRopeUTF8(dst, s); ok {
 				return b
 			}
 		}
 		f = s.flat(new(String))
 	}
 	if f.kind == strASCII {
-		return []byte(f.s)
+		return append(dst, f.s...)
 	}
-	return utf16ToUTF8(f.units())
+	return appendUTF16ToUTF8(dst, f.units())
 }
 
 // wtf8 is GoString with lone surrogates encoded as WTF-8 three-byte
@@ -333,16 +349,23 @@ func (s *String) wtf8Root() (text string, root *String, knownUTF8 bool) {
 }
 
 func utf16ToGoString(u []uint16) string {
-	return bytesString(utf16ToUTF8(u))
+	return bytesString(appendUTF16ToUTF8(nil, u))
 }
 
-func utf16ToUTF8(u []uint16) []byte {
+func appendUTF16ToUTF8(dst []byte, u []uint16) []byte {
 	n, hi := utf8Len(u, 0)
-	b := make([]byte, 0, n+loneLen(hi))
-	if b, hi = appendUTF8(b, u, 0); hi != 0 {
-		b = utf8.AppendRune(b, utf8.RuneError)
+	need := n + loneLen(hi)
+	if cap(dst)-len(dst) < need {
+		if len(dst) == 0 {
+			dst = make([]byte, 0, need)
+		} else {
+			dst = slices.Grow(dst, need)
+		}
 	}
-	return b
+	if dst, hi = appendUTF8(dst, u, 0); hi != 0 {
+		dst = utf8.AppendRune(dst, utf8.RuneError)
+	}
+	return dst
 }
 
 // flat returns a lazy string's decoded String, decoding it on first use, or

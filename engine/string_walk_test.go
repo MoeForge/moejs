@@ -93,6 +93,7 @@ func TestRopeWalk(t *testing.T) {
 			}
 			require.Equal(t, want, s.GoString())
 			require.Equal(t, want, string(s.UTF8()))
+			require.Equal(t, "!"+want, string(s.AppendUTF8([]byte("!"))))
 		}
 	}
 }
@@ -120,9 +121,13 @@ func TestRopeWalkNoCopy(t *testing.T) {
 		assert.Equal(t, 0.0, testing.AllocsPerRun(20, c.read), c.name)
 	}
 	assert.Equal(t, 1.0, testing.AllocsPerRun(20, func() { page.GoString() }))
+	assert.Equal(t, 1.0, testing.AllocsPerRun(20, func() { page.UTF8() }))
+	buf := make([]byte, 0, len(want))
+	assert.Equal(t, 0.0, testing.AllocsPerRun(20, func() { buf = page.AppendUTF8(buf[:0]) }))
 	_, published := page.published()
 	assert.False(t, published)
 	assert.Equal(t, want, page.GoString())
+	assert.Equal(t, want, string(buf))
 	// The same reads from JS, against the flat page.
 	read := evalValue(t, r, "(s) => [s.includes('</p></body><script>'), s.includes('</p></body><scripx'), s.startsWith('<!doctype'), s.endsWith('</html>'), s.indexOf('\u00e9</p></body>')].join()")
 	got, err := r.Call(read, Undefined(), []Value{StringValue(concat(concat(head, body), tail))})
