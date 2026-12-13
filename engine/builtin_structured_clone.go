@@ -129,7 +129,14 @@ func (c *cloner) transfer(list []*Object) error {
 		if b.detached {
 			return c.r.TypeError("DataCloneError: a detached ArrayBuffer could not be transferred")
 		}
-		*extDataOf(c.memory[o], kindArrayBuffer) = arrayBuffer{data: b.data, max: b.max}
+		data := b.data
+		if b.externallyAccounted {
+			var err error
+			if data, err = c.r.copyExternalBytes(b.data, len(b.data)); err != nil {
+				return err
+			}
+		}
+		*extDataOf(c.memory[o], kindArrayBuffer) = arrayBuffer{data: data, max: b.max}
 		b.data, b.detached = nil, true
 	}
 	return nil

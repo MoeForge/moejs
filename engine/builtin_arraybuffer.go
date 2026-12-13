@@ -299,6 +299,19 @@ func (r *Realm) resizeBytes(data []byte, n, maxLen int) ([]byte, error) {
 	return moved, nil
 }
 
+// copyExternalBytes allocates and charges a fresh JS-owned data block of
+// length n and copies up to min(n, len(src)) bytes from src into it.
+func (r *Realm) copyExternalBytes(src []byte, n int) ([]byte, error) {
+	if err := r.reserve(n); err != nil {
+		return nil, err
+	}
+	data := newBytes(n, n)
+	if err := r.copyBytes(data, src); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 // copyBytesChunk is how many bytes copyBytes moves between interrupt
 // checks: 4096 work units of 256 bytes.
 const copyBytesChunk = 1 << 20
@@ -635,7 +648,12 @@ func (r *Realm) arrayBufferCopyAndDetach(this, newLength Value, preserveResizabi
 	if n > maxBufferLength {
 		return Undefined(), r.RangeError("Array buffer allocation failed")
 	}
-	data, err := r.resizeBytes(b.data, int(n), int(maxLen))
+	var data []byte
+	if b.externallyAccounted {
+		data, err = r.copyExternalBytes(b.data, int(n))
+	} else {
+		data, err = r.resizeBytes(b.data, int(n), int(maxLen))
+	}
 	if err != nil {
 		return Undefined(), err
 	}

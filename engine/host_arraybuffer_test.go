@@ -55,3 +55,47 @@ func TestHostArrayBufferAccounting(t *testing.T) {
 		})
 	}
 }
+
+func TestHostArrayBufferExternalTransferCopiesAndCharges(t *testing.T) {
+	const size = 1 << 20
+	exprs := []string{
+		"host.transfer()",
+		"host.transferToFixedLength()",
+		"structuredClone(host, { transfer: [host] })",
+	}
+	for _, expr := range exprs {
+		t.Run("copy/"+expr, func(t *testing.T) {
+			r := NewRealmWith(RealmOptions{SharedIntrinsics: true})
+			backing := make([]byte, size)
+			backing[0] = 0x5a
+			backing[size-1] = 0xa5
+			buf, err := r.NewArrayBufferWithOptions(backing, ArrayBufferOptions{ExternallyAccounted: true})
+			require.NoError(t, err)
+			require.NoError(t, r.Global.SetProp(r, r.KeyFromGoString("host"), ObjectValue(buf)))
+			base := r.MeasureLive(nil)
+			require.Less(t, base, int64(size/2))
+
+			v, err := runScriptValue(t, r, "globalThis.moved = "+expr+"; globalThis.moved")
+			require.NoError(t, err)
+			require.True(t, buf.IsDetachedBuffer())
+			got, ok := v.AsObject().BufferData()
+			require.True(t, ok)
+			require.Len(t, got, size)
+			require.Equal(t, byte(0x5a), got[0])
+			require.Equal(t, byte(0xa5), got[size-1])
+			require.NotSame(t, &backing[0], &got[0], "transfer must copy externally-accounted buffer instead of stealing host slice")
+			require.GreaterOrEqual(t, r.MeasureLive(nil)-base, int64(size), "transferred copy must be charged to MeasureLive")
+		})
+		t.Run("memlimit/"+expr, func(t *testing.T) {
+			r := NewRealmWith(RealmOptions{SharedIntrinsics: true, MemoryLimit: 256 << 10})
+			backing := make([]byte, size)
+			buf, err := r.NewArrayBufferWithOptions(backing, ArrayBufferOptions{ExternallyAccounted: true})
+			require.NoError(t, err)
+			require.NoError(t, r.Global.SetProp(r, r.KeyFromGoString("host"), ObjectValue(buf)))
+
+			_, err = runScriptValue(t, r, expr)
+			require.ErrorIs(t, err, ErrMemoryLimit)
+			require.False(t, buf.IsDetachedBuffer(), "source buffer must remain attached when allocation fails")
+		})
+	}
+}
