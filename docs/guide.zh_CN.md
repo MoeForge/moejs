@@ -570,6 +570,10 @@ Go 值，跳过文本和字符串复制。其他值，比如带 `toJSON` 的值�
 `NewPromise` 给宿主函数一个可以返回的 promise，同时给出稍后兑现或拒绝它的 Go 函数。`PromiseResult` 读取 promise 的状态和结果。
 `SetPromiseRejectionTracker` 报告没有被处理函数接住的拒绝，和 Sobek 的同名接口一样。
 
+直接消费 promise 的宿主可以调用 `Runtime.MarkPromiseHandled`（或在 realm 上直接调用 `engine.Realm.MarkPromiseHandled`）将其标记为已处理，
+既不执行 JavaScript 也不排入微任务：标记 pending 状态的 promise 会抑制后续的未处理拒绝报告，首次标记已拒绝的 promise 会以
+`PromiseRejectionHandle` 通知拒绝追踪器。
+
 `ThrownValue(err)` 返回宿主函数返回 `err` 时抛出的值。宿主用它拒绝 promise，JavaScript 就拿到同样的 `Error`；
 这个值作为 `*Exception` 回到宿主时可以解包出 `err`。
 
