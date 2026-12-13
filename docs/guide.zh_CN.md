@@ -1116,10 +1116,14 @@ promise 那样）、循环被 Terminate 而拒绝结算时，以及 `Close` 时�
 
 `Options{MutableIntrinsics: true}` 给每个运行时单独建一份可修改的内建对象，适合插件会修改内建对象的宿主。这样创建运行时的成本约为默认的 25 倍。
 
-### 按运行时设置时区
+### 按运行时设置时区和时钟
 
 `Options.TimeZone` 设置 `Date` 使用的本地时区，它也是 `Intl.DateTimeFormat` 的默认时区；nil 表示 `time.Local`。
 `Options.Locale` 设置 `Intl` 的默认区域（见下文“默认区域”）。
+
+`Options.Clock` 设置运行时的时钟：`Date.now()`、`new Date()`、作为函数调用的 `Date()`，以及参数为 undefined 的
+`Intl.DateTimeFormat` 的 `format` 和 `formatToParts` 都读取它；nil 表示 `time.Now`。常量函数让运行时的结果完全确定，
+重放编辑日志时每次都会得到相同结果；宿主也可以在两次调用之间推进自己的时钟。`Realm.SetNow` 可以之后修改它。
 
 ## Intl
 
