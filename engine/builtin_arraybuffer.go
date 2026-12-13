@@ -129,8 +129,11 @@ func (r *Realm) allocateBuffer(newTarget, ctor, defaultProto *Object, class Clas
 	if err != nil {
 		return nil, err
 	}
-	if length > maxBufferLength || maxLen > maxBufferLength || r.overBudget(int(length)) {
+	if length > maxBufferLength || maxLen > maxBufferLength {
 		return nil, r.RangeError("Array buffer allocation failed")
+	}
+	if r.overBudget(int(length)) {
+		return nil, r.allocationLimitError("Array buffer allocation failed")
 	}
 	return r.newBufferObject(proto, class, r.newBytes(int(length), int(length)), int(maxLen)), nil
 }

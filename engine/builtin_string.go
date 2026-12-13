@@ -1038,8 +1038,11 @@ func stringProtoRepeat(r *Realm, this Value, args []Value) (Value, error) {
 	if n == 0 || s.Len() == 0 {
 		return StringValue(emptyString), nil
 	}
-	if float64(s.Len())*n > float64(maxStringLength) || r.overBudget(s.Len()*int(n)) {
+	if float64(s.Len())*n > float64(maxStringLength) {
 		return Undefined(), r.invalidStringLength()
+	}
+	if r.overBudget(s.Len() * int(n)) {
+		return Undefined(), r.allocationLimitError("Invalid string length")
 	}
 	res, err := repeatString(r, s, int(n))
 	if err != nil {
@@ -1130,8 +1133,11 @@ func stringPad(r *Realm, this Value, args []Value, atStart bool) (Value, error) 
 	if filler.Len() == 0 {
 		return StringValue(s), nil
 	}
-	if maxLen > int64(maxStringLength) || r.overBudget(int(maxLen)) {
+	if maxLen > int64(maxStringLength) {
 		return Undefined(), r.invalidStringLength()
+	}
+	if r.overBudget(int(maxLen)) {
+		return Undefined(), r.allocationLimitError("Invalid string length")
 	}
 	fillLen := int(maxLen) - n
 	var sb StringBuilder
@@ -1310,7 +1316,7 @@ func stringProtoSplit(r *Realm, this Value, args []Value) (Value, error) {
 	if sep.Len() == 0 {
 		count := int(min(uint64(n), uint64(lim))) // lim may be past an int on 32-bit systems
 		if r.overBudget(count * valueSize) {
-			return Undefined(), r.RangeError("Invalid array length")
+			return Undefined(), r.allocationLimitError("Invalid array length")
 		}
 		ao, items := r.newArrayExact(count)
 		for i := range items {
@@ -1345,7 +1351,7 @@ func splitByString(r *Realm, s, sep *String, lim uint32) (*Object, error) {
 		// The pieces' list and Strings, allocated at once: past the memory
 		// limit it throws rather than allocate them.
 		if r.overBudget(count * (valueSize + stringHeaderSize)) {
-			return nil, r.RangeError("Invalid array length")
+			return nil, r.allocationLimitError("Invalid array length")
 		}
 		ao, items := r.newArrayExact(count)
 		root := s // the string the pieces share (shareRoot)

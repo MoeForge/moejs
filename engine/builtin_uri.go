@@ -107,8 +107,11 @@ func uriEncode(r *Realm, v Value, unescaped *uriSet) (Value, error) {
 		if extra == 0 {
 			return StringValue(s), nil
 		}
-		if len(str)+extra > maxStringLength || r.overBudget(len(str)+extra) {
+		if len(str)+extra > maxStringLength {
 			return Undefined(), r.invalidStringLength()
+		}
+		if r.overBudget(len(str) + extra) {
+			return Undefined(), r.allocationLimitError("Invalid string length")
 		}
 		r.chargeString(len(str) + extra)
 		b := make([]byte, 0, len(str)+extra)
@@ -154,8 +157,11 @@ func uriEncode(r *Realm, v Value, unescaped *uriSet) (Value, error) {
 			b = append(b, '%', upperHex[octet>>4], upperHex[octet&15])
 		}
 	}
-	if len(b) > maxStringLength || r.overBudget(cap(b)) {
+	if len(b) > maxStringLength {
 		return Undefined(), r.invalidStringLength()
+	}
+	if r.overBudget(cap(b)) {
+		return Undefined(), r.allocationLimitError("Invalid string length")
 	}
 	r.chargeString(cap(b))
 	return StringValue(asciiString(bytesToString(b))), nil
@@ -290,8 +296,11 @@ func globalEscape(r *Realm, this Value, args []Value) (Value, error) {
 	if size == n {
 		return StringValue(s), nil
 	}
-	if size > maxStringLength || r.overBudget(size) {
+	if size > maxStringLength {
 		return Undefined(), r.invalidStringLength()
+	}
+	if r.overBudget(size) {
+		return Undefined(), r.allocationLimitError("Invalid string length")
 	}
 	r.chargeString(size)
 	b := make([]byte, 0, size)
@@ -539,8 +548,11 @@ func globalBtoa(r *Realm, this Value, args []Value) (Value, error) {
 	}
 	n := s.Len()
 	size := (n + 2) / 3 * 4
-	if size > maxStringLength || r.overBudget(size) {
+	if size > maxStringLength {
 		return Undefined(), r.invalidStringLength()
+	}
+	if r.overBudget(size) {
+		return Undefined(), r.allocationLimitError("Invalid string length")
 	}
 	r.chargeString(size)
 	out, dst := newASCIIBuf(size)
