@@ -123,13 +123,35 @@ func lateIndex(key PropertyKey) int {
 const firstLateGlobal = 7
 
 // The late bindings whose intrinsics code needs without the program naming
-// them (lateAt).
-var (
-	lateBigInt      = lateIndex(StringKey(AtomBigInt))
-	latePromise     = lateIndex(StringKey(AtomPromise))
-	lateArrayBuffer = lateIndex(StringKey(AtomArrayBuffer))
-	lateEval        = lateIndex(StringKey(AtomEval))
+// them (lateAt). Kept as constants so 1<<lateX folds at compile time and
+// keeps the intrinsic getters within Go's inlining budget; init verifies
+// them against coldGlobalKeys.
+const (
+	lateBigInt      = 8
+	latePromise     = 9
+	lateArrayBuffer = 12
+	lateTextEncoder = 28
+	lateEval        = 30
+	lateIntl        = 31
 )
+
+func init() {
+	for _, check := range [...]struct {
+		key PropertyKey
+		idx int
+	}{
+		{StringKey(AtomBigInt), lateBigInt},
+		{StringKey(AtomPromise), latePromise},
+		{StringKey(AtomArrayBuffer), lateArrayBuffer},
+		{StringKey(AtomTextEncoder), lateTextEncoder},
+		{StringKey(AtomEval), lateEval},
+		{StringKey(AtomIntl), lateIntl},
+	} {
+		if lateIndex(check.key) != check.idx {
+			panic("engine: late global index constant out of sync with coldGlobalKeys")
+		}
+	}
+}
 
 // installLateGlobals leaves the late bindings pending in a mutable realm.
 // The shared template has none of them (buildLateGroup).
@@ -154,17 +176,46 @@ func installLateGlobals(r *Realm) {
 // the intrinsic, for the realm to behave the same whatever other realms of
 // the process did.
 func (r *Realm) ensureLate(key PropertyKey) {
-	if r.coldGlobals != 0 {
-		r.resolveColdGlobal(key)
+	if l := r.lazy; r.coldGlobals != 0 || (l != nil && l.shapes != nil) {
+		r.resolveLateKey(key)
+	}
+}
+
+func (r *Realm) resolveLateKey(key PropertyKey) {
+	if i := coldGlobalSlotOf(key); i >= 0 {
+		r.resolveLateAt(i)
 	}
 }
 
 // lateAt is ensureLate for the late binding at coldGlobalKeys index i
 // (lateIndex), without the key scan.
 func (r *Realm) lateAt(i int) {
+	if r.coldGlobals&(1<<i) != 0 || r.lazy != nil {
+		r.resolveLateAt(i)
+	}
+}
+
+// resolveLateAt installs late group i, either defining its global binding
+// or installing only its intrinsics when DeleteGlobal removed the binding.
+func (r *Realm) resolveLateAt(i int) {
 	if r.coldGlobals&(1<<i) != 0 {
 		r.defineColdGlobal(i)
+		return
 	}
+	if r.lazy != nil && r.lazy.shapes != nil && r.lazy.shapes.deletedColdGlobals&(1<<i) != 0 {
+		r.installDeletedLate(i)
+	}
+}
+
+// coldGlobalSlotOf returns the index of key in coldGlobalKeys, or -1.
+func coldGlobalSlotOf(key PropertyKey) int {
+	if !key.IsString() {
+		return -1
+	}
+	if a := int(key.String().atom); a < len(coldGlobalSlot) {
+		return int(coldGlobalSlot[a])
+	}
+	return -1
 }
 
 // coldGlobalCells returns the shape of the template's global object before
@@ -186,13 +237,8 @@ func (r *Realm) coldGlobalCells() (*Shape, [len(coldGlobalKeys)]propCell) {
 // coldGlobalIndex returns the index of key in coldGlobalKeys if the global
 // object has yet to define it, -1 otherwise.
 func (r *Realm) coldGlobalIndex(key PropertyKey) int {
-	if !key.IsString() {
-		return -1
-	}
-	if a := int(key.String().atom); a < len(coldGlobalSlot) {
-		if i := coldGlobalSlot[a]; i >= 0 && r.coldGlobals&(1<<i) != 0 {
-			return int(i)
-		}
+	if i := coldGlobalSlotOf(key); i >= 0 && r.coldGlobals&(1<<i) != 0 {
+		return i
 	}
 	return -1
 }
@@ -245,6 +291,30 @@ func (r *Realm) defineColdGlobal(i int) {
 	}
 	if r.sharedIntrinsics {
 		g.addNamed(r, coldGlobalKeys[i], cell)
+	}
+}
+
+// installDeletedLate installs the intrinsics of late group i after its global
+// binding was removed by DeleteGlobal, without re-exposing the deleted binding.
+func (r *Realm) installDeletedLate(i int) {
+	if r.sharedIntrinsics {
+		if lateCells[i].Load() == nil {
+			buildLateGroup(i)
+		}
+		r.Intrinsics = sharedIntr.Load()
+		r.lazy.shapes.deletedColdGlobals &^= 1 << i
+		return
+	}
+	coldGlobalLate[i](r)
+	if r.lazy.shapes.deletedColdGlobals&(1<<i) != 0 {
+		panic("engine: a late installer must bind its key")
+	}
+	if r.coldGlobals == 0 {
+		g := r.Global
+		if lp, ok := extDataOk(g, kindLazyProps); !ok || len(lp.defs) == 0 {
+			g.flags &^= flagHasLazy
+			g.clearPayload()
+		}
 	}
 }
 

@@ -46,7 +46,9 @@ type binaryIntrinsics struct {
 // binaryIntr returns the realm's binary intrinsics, defining the ArrayBuffer
 // group if the realm has yet to (ensureLate).
 func (r *Realm) binaryIntr() *binaryIntrinsics {
-	r.lateAt(lateArrayBuffer)
+	if r.coldGlobals&(1<<lateArrayBuffer) != 0 || r.binary == nil {
+		r.resolveLateAt(lateArrayBuffer)
+	}
 	return r.binary
 }
 

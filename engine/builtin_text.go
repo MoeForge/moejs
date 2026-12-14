@@ -32,8 +32,6 @@ func init() {
 	lateGlobal(StringKey(AtomTextDecoder), installText)
 }
 
-var lateTextEncoder = lateIndex(StringKey(AtomTextEncoder))
-
 // textIntrinsics are the intrinsics of TextEncoder and TextDecoder.
 type textIntrinsics struct {
 	TextEncoderPrototype, TextEncoderCtor *Object
@@ -43,7 +41,9 @@ type textIntrinsics struct {
 // textIntr returns the realm's text intrinsics, defining the TextEncoder
 // group if the realm has yet to.
 func (r *Realm) textIntr() *textIntrinsics {
-	r.lateAt(lateTextEncoder)
+	if r.coldGlobals&(1<<lateTextEncoder) != 0 || r.lazy != nil {
+		r.resolveLateAt(lateTextEncoder)
+	}
 	return r.binary.text
 }
 
