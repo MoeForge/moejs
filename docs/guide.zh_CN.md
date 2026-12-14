@@ -440,6 +440,8 @@ res, err := rt.CallFunction(fn, moejs.Undefined(), arg)
 由引擎解析一次。结构体标签和 `MarshalJSON` 方法的效果和 `json.Marshal` 相同，`[]byte` 字段变成 base64 字符串。结果是一个快照：在 `FromGo`
 运行时生成；放在 Go map 或切片里的值，在 JavaScript 第一次读取所在容器时生成。之后对结构体的修改看不到。
 
+如果按值传入的结构体或指向结构体的指针中，JSON 可见字段（包括由值嵌入结构体提升的字段）全部是简单标量（`string`、`bool`、各类整数和 `float64`），`FromGo` 可以跳过 JSON 编码和解析，直接构造相同的普通对象，并共享不可变的 Go 字符串内容。这条路径支持字段名、`-`、`omitempty` 和 `omitzero`（不含自定义 `IsZero` 方法），保留字段顺序和快照语义；包含 `json.Number`、`float32`、嵌套结构体、容器、指针字段、指针嵌入结构体、`,string` 或其他标签选项、自定义编码方法以及非有限浮点数的结构体仍走 JSON 路径。将文档正文放在简单结构体或其指针中传入时，可以省去一份完整文本的分配和解析。返回的字符串可能继续引用 Go 输入的底层存储；如果长期保留大输入中的一小段内容不合适，可使用 `strings.Clone` 复制。
+
 通道、`NativeFunc` 以外的函数、复数，以及 `json.Marshal` 拒绝的值会返回错误。`error`，以及 `json.Marshal` 一个字段都写不出的结构体（比如
 `sync.Mutex` 或 `context.Context`）也会返回错误，除非类型有 `MarshalJSON` 或 `MarshalText` 方法：`json.Marshal` 会把它们写成 `{}`，或者写成
 说明不了什么的文本。错误请传 `err.Error()`。完全没有字段的结构体是 `{}`。在容器里时，读取这样的成员会抛出 `TypeError`。

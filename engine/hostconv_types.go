@@ -27,6 +27,9 @@ import (
 //     what JSON.parse gives for that text: struct tags, omitempty and the
 //     Marshal methods apply, a []byte inside is a base64 string, a NaN is
 //     json.Marshal's error.
+//     Plain-scalar structs (and non-nil pointers to them) with simple tags
+//     build the same snapshot directly, sharing immutable string contents
+//     (hostconv_struct.go).
 //   - A channel, a function other than a NativeFunc, a complex number and
 //     an unsafe.Pointer stay an error, and so do, unless they have a
 //     MarshalJSON or MarshalText method, an error (json.Marshal writes most
@@ -66,7 +69,30 @@ func (r *Realm) fromGoTyped(v any, h *hostHeap) (Value, error) {
 			}
 			return r.FromGo(g)
 		}
-		if st := jsonDeref(t); st.Kind() == reflect.Struct && st.NumField() > 0 && !jsonHasFields(st, 0) {
+		if t.Kind() == reflect.Struct {
+			plan := hostStructPlanOf(t)
+			if plan.noExported {
+				return Undefined(), fmt.Errorf("engine: FromGo: unsupported Go type %T (no exported fields)", v)
+			}
+			if plan.ok {
+				if value, ok := r.fromGoScalarStruct(rv, plan); ok {
+					return value, nil
+				}
+			}
+		} else if t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct {
+			plan := hostStructPlanOf(t.Elem())
+			if plan.noExported {
+				return Undefined(), fmt.Errorf("engine: FromGo: unsupported Go type %T (no exported fields)", v)
+			}
+			if rv.IsNil() {
+				return Null(), nil
+			}
+			if plan.ok {
+				if value, ok := r.fromGoScalarStruct(rv.Elem(), plan); ok {
+					return value, nil
+				}
+			}
+		} else if st := jsonDeref(t); st.Kind() == reflect.Struct && st.NumField() > 0 && !jsonHasFields(st, 0) {
 			return Undefined(), fmt.Errorf("engine: FromGo: unsupported Go type %T (no exported fields)", v)
 		}
 	}
