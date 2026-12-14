@@ -65,6 +65,13 @@ import (
 // with.
 var ErrMemoryLimit = errors.New("memory limit exceeded")
 
+// ErrAllocationLimit is what the RangeError of a pre-checked allocation
+// wraps when the requested size would exceed the realm's remaining memory
+// budget (typed arrays, ArrayBuffer, SharedArrayBuffer, repeat, padStart,
+// padEnd, split, concat, encodeURI, encodeURIComponent, escape, btoa,
+// toBase64, toHex), so that errors.Is finds it in the *Exception.
+var ErrAllocationLimit = errors.New("allocation exceeds remaining memory budget")
+
 // MemoryLimitError is the value a realm interrupts itself with when what
 // it allocated since the last reset, plus what the last measurement found
 // it retains (RebaseAllocation), passes its memory limit, and the error of
@@ -408,6 +415,17 @@ func (r *Realm) chargeShape() {
 	if lz := r.lazy; lz != nil && lz.mem != nil {
 		r.chargeSlow(shapeSize, memShape)
 	}
+}
+
+// allocationLimitError returns a catchable RangeError wrapping
+// ErrAllocationLimit when an allocation pre-check refuses a size past the
+// realm's remaining memory budget.
+//
+//go:noinline
+func (r *Realm) allocationLimitError(format string, args ...any) error {
+	o := r.NewError(KindRangeError, format, args...)
+	o.ErrorData().hostErr = ErrAllocationLimit
+	return &Exception{Value: ObjectValue(o)}
 }
 
 // overBudget reports whether n more bytes would pass the memory limit:

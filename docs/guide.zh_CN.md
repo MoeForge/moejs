@@ -86,7 +86,9 @@ pool.Put(rt)
 
 脚本捕获不到这次超限。引擎的分配不会失败，所以停下一个不断分配的脚本只能靠中断；中断不运行任何 `catch` 和 `finally`，并丢弃排队的
 promise 任务，否则脚本捕获之后可以继续分配。分配前就知道结果大小的内建函数，在大小超过剩余额度时改为抛出它们在超过引擎限制时抛出的
-`RangeError`，脚本可以捕获：`repeat`、`padStart` 和 `padEnd`、`new ArrayBuffer`、类型化数组构造函数、`btoa`、`escape`、`toBase64` 和 `toHex`。
+`RangeError`，脚本可以捕获：`repeat`、`padStart` 和 `padEnd`、`split`、`concat`、`new ArrayBuffer`、`new SharedArrayBuffer`、类型化数组构造函数、`encodeURI`、`encodeURIComponent`、`escape`、`btoa`、`toBase64` 和 `toHex`。
+
+当预检查因超出剩余额度拒绝分配且该 `RangeError` 传播到 Go 调用方时，可以用 `errors.Is(err, moejs.ErrAllocationLimit)` 识别（不会触发内存上限中断或增加 `MemoryLimitHits`）；脚本仍然收到普通的 `RangeError`，捕获后可以继续执行。
 
 两次测量之间计的是分配量：在运行时测量之前，请求释放的内存不会扣除。计入的有对象、对象属性和元素增长出来的存储、字符串、
 `Map` 和 `Set` 的表、缓冲区、`BigInt` 结果、闭包的环境，以及 `eval` 和 `Function` 编译出的代码，各按向 Go 分配器申请的大小大致计算。

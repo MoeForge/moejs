@@ -123,6 +123,11 @@ var (
 	// ErrMemoryLimit is what errors.Is finds in the error of a call that
 	// passed Options.MemoryLimit (a *MemoryLimitError).
 	ErrMemoryLimit = engine.ErrMemoryLimit
+	// ErrAllocationLimit is what errors.Is finds in the catchable RangeError
+	// thrown when a pre-checked allocation (such as a typed array, ArrayBuffer,
+	// repeat, padStart/padEnd, split, concat, URI encoding, btoa, toBase64, or
+	// toHex) would exceed the remaining Options.MemoryLimit budget.
+	ErrAllocationLimit = engine.ErrAllocationLimit
 	// ErrTooDeep is what errors.Is finds in the RangeError of a value
 	// nested deeper than 10,000 arrays and objects (engine.MaxToGoDepth):
 	// the text ParseJSON, ParseJSONString or JSON.parse reads (a reviver's

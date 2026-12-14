@@ -433,6 +433,65 @@ func TestMemoryLimitOff(t *testing.T) {
 	assert.Zero(t, rt.Realm().MemoryLimit())
 }
 
+// TestMemoryLimitAllocationLimitCause: root-package moejs.ErrAllocationLimit
+// identifies uncaught pre-checked budget RangeErrors without interrupting the
+// runtime, while non-budget RangeErrors do not wrap it.
+func TestMemoryLimitAllocationLimitCause(t *testing.T) {
+	budgetCases := []string{
+		`new Uint8Array(1 << 22)`,
+		`new Float64Array(1 << 20)`,
+		`new ArrayBuffer(1 << 22)`,
+		`new SharedArrayBuffer(1 << 22)`,
+		`"x".repeat(1 << 22)`,
+		`"x".padStart(1 << 22)`,
+		`"x".padEnd(1 << 22)`,
+		`"x".repeat(1 << 18).split("")`,
+		`"x,".repeat(1 << 16).split(",")`,
+		`const a = new Array(1 << 16).fill(0); a.concat(a, a, a)`,
+		`new Uint8Array(3 << 19).toBase64()`,
+		`new Uint8Array(3 << 19).toHex()`,
+		`encodeURI(" ".repeat(1 << 20))`,
+		`encodeURIComponent(" ".repeat(1 << 20))`,
+		`encodeURI("中".repeat(1 << 19))`,
+		`escape(" ".repeat(1 << 20))`,
+		`btoa("x".repeat(3 << 19))`,
+	}
+	for _, expr := range budgetCases {
+		rt := moejs.NewRuntime(moejs.Options{MemoryLimit: 2 << 20})
+		script, err := moejs.CompileScript("alloc.js", expr)
+		require.NoError(t, err, expr)
+		_, err = rt.RunScript(script)
+		require.ErrorIs(t, err, moejs.ErrAllocationLimit, expr)
+		require.NotErrorIs(t, err, moejs.ErrMemoryLimit, expr)
+		assert.Zero(t, rt.Stats().MemoryLimitHits, expr)
+
+		// Runtime stays usable after a catchable pre-check refusal.
+		okScript, err := moejs.CompileScript("ok.js", `1 + 2`)
+		require.NoError(t, err)
+		v, err := rt.RunScript(okScript)
+		require.NoError(t, err, expr)
+		assert.Equal(t, int64(3), int64(v.AsNumber()), expr)
+	}
+
+	nonBudgetCases := []string{
+		`new ArrayBuffer(-1)`,
+		`new SharedArrayBuffer(-1)`,
+		`new Uint8Array(1e15)`,
+		`"x".repeat(-1)`,
+		`"x".repeat(1 << 30)`,
+	}
+	for _, expr := range nonBudgetCases {
+		rt := moejs.NewRuntime(moejs.Options{MemoryLimit: 2 << 20})
+		script, err := moejs.CompileScript("invalid.js", expr)
+		require.NoError(t, err, expr)
+		_, err = rt.RunScript(script)
+		require.Error(t, err, expr)
+		require.NotErrorIs(t, err, moejs.ErrAllocationLimit, expr)
+		require.NotErrorIs(t, err, moejs.ErrMemoryLimit, expr)
+		assert.Zero(t, rt.Stats().MemoryLimitHits, expr)
+	}
+}
+
 // ExampleRuntime_Stats exposes the runtime's counters to JavaScript through
 // a host function and reports a request that passed the memory limit.
 func ExampleRuntime_Stats() {

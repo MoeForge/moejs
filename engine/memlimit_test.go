@@ -103,30 +103,102 @@ func TestMemoryLimitRopeOtherGoroutine(t *testing.T) {
 	assert.GreaterOrEqual(t, r.Stats().AllocatedBytes-before, int64(1<<17))
 }
 
+func TestTypedArrayAllocationLimitCause(t *testing.T) {
+	r := NewRealmWith(RealmOptions{MemoryLimit: 2 << 20})
+	_, err := runScriptValue(t, r, "new Uint8Array(1 << 22)")
+	require.ErrorIs(t, err, ErrAllocationLimit)
+	require.NotErrorIs(t, err, ErrMemoryLimit)
+	require.Zero(t, r.Stats().MemoryLimitHits)
+
+	_, err = runScriptValue(t, r, "new Uint8Array(2 ** 32)")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrAllocationLimit)
+
+	_, err = runScriptValue(t, r, `
+		try { new Uint8Array(1 << 22) }
+		catch (e) {
+			if (!(e instanceof RangeError)) throw new Error("expected RangeError");
+			throw e;
+		}
+	`)
+	require.ErrorIs(t, err, ErrAllocationLimit)
+	v, err := runScriptValue(t, r, "new Uint8Array(3).length")
+	require.NoError(t, err)
+	require.Equal(t, "3", v.String())
+}
+
 // TestMemoryLimitPreChecks: the producers that know their size first throw
 // their RangeError for a size past the budget, which the script catches,
-// and fill reserves its storage before it allocates it.
+// and uncaught budget refusals wrap ErrAllocationLimit while non-budget
+// RangeErrors do not. fill reserves its storage before it allocates it.
 func TestMemoryLimitPreChecks(t *testing.T) {
 	cases := []struct{ src, want string }{
 		{`"x".repeat(1 << 22)`, "RangeError: Invalid string length"},
 		{`"x".padStart(1 << 22)`, "RangeError: Invalid string length"},
+		{`"x".padEnd(1 << 22)`, "RangeError: Invalid string length"},
+		{`"x".repeat(1 << 18).split("").length`, "RangeError: Invalid array length"},
+		{`"x,".repeat(1 << 16).split(",").length`, "RangeError: Invalid array length"},
 		{`new ArrayBuffer(1 << 22).byteLength`, "RangeError: Array buffer allocation failed"},
+		{`new SharedArrayBuffer(1 << 22).byteLength`, "RangeError: Array buffer allocation failed"},
 		{`new Uint8Array(1 << 22).length`, "RangeError: Invalid typed array length: 4194304"},
 		{`new Float64Array(1 << 20).length`, "RangeError: Invalid typed array length: 1048576"},
+		{`new Uint8Array(3 << 19).toBase64()`, "RangeError: Invalid string length"},
+		{`new Uint8Array(3 << 19).toHex()`, "RangeError: Invalid string length"},
+		{`encodeURI(" ".repeat(1 << 20))`, "RangeError: Invalid string length"},
+		{`encodeURIComponent(" ".repeat(1 << 20))`, "RangeError: Invalid string length"},
+		{`encodeURI("中".repeat(1 << 19))`, "RangeError: Invalid string length"},
+		{`escape(" ".repeat(1 << 20))`, "RangeError: Invalid string length"},
 		{`btoa("x".repeat(3 << 19))`, "RangeError: Invalid string length"},
 		{`const a = new Array(1 << 16).fill(0); a.concat(a, a, a).length`, "RangeError: Invalid array length"},
 	}
 	for _, c := range cases {
+		// Catchable by JS try/catch without recording a memory limit hit.
 		r := NewRealmWith(RealmOptions{MemoryLimit: 2 << 20})
 		v, err := runScriptValue(t, r, `try { `+c.src+` } catch (e) { e.name + ": " + e.message }`)
 		require.NoError(t, err, c.src)
 		assert.Equal(t, c.want, v.String(), c.src)
 		assert.Zero(t, r.Stats().MemoryLimitHits, c.src)
+
+		// Uncaught: Go callers identify the budget refusal via ErrAllocationLimit.
+		r2 := NewRealmWith(RealmOptions{MemoryLimit: 2 << 20})
+		_, err = runScriptValue(t, r2, c.src)
+		require.ErrorIs(t, err, ErrAllocationLimit, c.src)
+		require.NotErrorIs(t, err, ErrMemoryLimit, c.src)
+		assert.Zero(t, r2.Stats().MemoryLimitHits, c.src)
 	}
+
+	// Non-budget invalid-length RangeErrors must NOT wrap ErrAllocationLimit.
+	nonBudget := []string{
+		`new ArrayBuffer(-1)`,
+		`new SharedArrayBuffer(-1)`,
+		`new ArrayBuffer(2 ** 32)`,
+		`new Uint8Array(1e15)`,
+		`new Uint8Array(2 ** 32)`,
+		`"x".repeat(-1)`,
+		`"x".repeat(1 << 30)`,
+		`"x".padStart(1 << 30)`,
+	}
+	for _, src := range nonBudget {
+		r := NewRealmWith(RealmOptions{MemoryLimit: 2 << 20})
+		_, err := runScriptValue(t, r, src)
+		require.Error(t, err, src)
+		require.NotErrorIs(t, err, ErrAllocationLimit, src)
+		require.NotErrorIs(t, err, ErrMemoryLimit, src)
+		assert.Zero(t, r.Stats().MemoryLimitHits, src)
+	}
+
+	// concat past maxConcatLength (non-budget RangeError) must NOT wrap ErrAllocationLimit.
+	rConcat := NewRealmWith(RealmOptions{MemoryLimit: 64 << 20})
+	_, errConcat := runScriptValue(t, rConcat, `const a = new Array(1e6).fill(0); a.concat(...new Array(4000).fill(a))`)
+	require.Error(t, errConcat)
+	require.NotErrorIs(t, errConcat, ErrAllocationLimit)
+	require.NotErrorIs(t, errConcat, ErrMemoryLimit)
+	assert.Zero(t, rConcat.Stats().MemoryLimitHits)
 
 	r := NewRealmWith(RealmOptions{MemoryLimit: 2 << 20})
 	_, err := runScriptValue(t, r, `try { new Array(1e7).fill(0) } finally { globalThis.ran = true }`)
 	require.ErrorIs(t, err, ErrMemoryLimit)
+	require.NotErrorIs(t, err, ErrAllocationLimit)
 	assert.Less(t, r.Stats().RequestAllocatedBytes, int64(200<<20), "fill stopped before it allocated")
 	_, ok := r.Global.GetOwnDataValue(key(r, "ran"))
 	assert.False(t, ok)

@@ -91,8 +91,9 @@ func (e *Exception) Message() string {
 
 // Unwrap returns the Go error a native function returned when the thrown
 // value is the Error built for it (see hostErrorValue), so errors.Is and
-// errors.As see through a throw that JavaScript did not replace; for a
-// RangeError of a value nested too deep, ErrTooDeep.
+// errors.As see through a throw that JavaScript did not replace.
+// It also returns ErrTooDeep for excessive nesting and ErrAllocationLimit
+// when the memory budget refuses a pre-checked allocation.
 func (e *Exception) Unwrap() error {
 	if !e.Value.IsObject() {
 		return nil
@@ -219,7 +220,7 @@ type ErrorData struct {
 	frames       []StackFrame
 	stack        Value // formatted string, or whatever was assigned to `stack`
 	materialized bool
-	hostErr      error // the Go error this Error was thrown for (hostErrorValue), or ErrTooDeep
+	hostErr      error // the Go error this Error was thrown for (hostErrorValue), ErrTooDeep, or ErrAllocationLimit
 }
 
 // Frames returns the captured compact stack.

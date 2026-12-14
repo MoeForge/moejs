@@ -1322,7 +1322,7 @@ func arrayProtoConcat(r *Realm, this Value, args []Value) (Value, error) {
 		// The result's storage, allocated at once: past the memory limit
 		// it throws rather than allocate it, as split does.
 		if r.overBudget(int(total) * valueSize) {
-			return Undefined(), r.RangeError("Invalid array length")
+			return Undefined(), r.allocationLimitError("Invalid array length")
 		}
 		ao, items := r.newArrayExact(int(total))
 		items = items[:0]

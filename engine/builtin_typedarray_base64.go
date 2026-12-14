@@ -558,8 +558,11 @@ func uint8ArrayToBase64(r *Realm, this Value, args []Value) (Value, error) {
 	}
 	enc := base64Encodings[alphabet][pad]
 	n := enc.EncodedLen(len(src))
-	if n > maxStringLength || r.overBudget(n) {
+	if n > maxStringLength {
 		return Undefined(), r.invalidStringLength()
+	}
+	if r.overBudget(n) {
+		return Undefined(), r.allocationLimitError("Invalid string length")
 	}
 	r.chargeString(n)
 	s, dst := newASCIIBuf(n)
@@ -585,8 +588,11 @@ func uint8ArrayToHex(r *Realm, this Value, args []Value) (Value, error) {
 	if err != nil {
 		return Undefined(), err
 	}
-	if len(src) > maxStringLength/2 || r.overBudget(2*len(src)) {
+	if len(src) > maxStringLength/2 {
 		return Undefined(), r.invalidStringLength()
+	}
+	if r.overBudget(2 * len(src)) {
+		return Undefined(), r.allocationLimitError("Invalid string length")
 	}
 	r.chargeString(2 * len(src))
 	s, dst := newASCIIBuf(2 * len(src))

@@ -155,9 +155,16 @@ runs no `catch` or `finally` and drops the queued promise jobs. A script that
 caught it could go on allocating. The builtins that know a result's size
 before they allocate it throw the `RangeError` they throw for a size past
 the engine's limits for a size past what is left of the budget instead, and
-a script can catch that: `repeat`, `padStart` and `padEnd`, `new
-ArrayBuffer`, typed array constructors, `btoa`, `escape`, `toBase64` and
-`toHex`.
+a script can catch that: `repeat`, `padStart` and `padEnd`, `split`,
+`concat`, `new ArrayBuffer`, `new SharedArrayBuffer`, typed array
+constructors, `encodeURI`, `encodeURIComponent`, `escape`, `btoa`,
+`toBase64` and `toHex`.
+
+When a pre-checked allocation is refused by the budget and the `RangeError`
+escapes to Go, callers can identify it with
+`errors.Is(err, moejs.ErrAllocationLimit)` (without triggering a memory
+limit hit or interrupting the runtime). The script still receives a normal
+`RangeError` and can continue if it catches it.
 
 Between measurements the count is of allocation: nothing a request frees is
 taken off until the runtime measures. It covers objects,
