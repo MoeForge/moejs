@@ -718,15 +718,19 @@ field becomes a base64 string. The result is a snapshot taken when `FromGo`
 runs, or, for a value inside a Go map or slice, when JavaScript first reads
 that container. Later changes to the struct are not seen.
 
-A struct value whose JSON-visible fields are all strings can skip that JSON
-round trip: `FromGo` builds the same ordinary object directly and shares the
-immutable Go string contents. This path supports field names, `-` and
-`omitempty`, preserving field order and the snapshot of each string. Pointers,
-embedded fields, other tag options and custom marshal methods retain the JSON
-path. This avoids allocating and parsing a second copy of a document's text
-when it is passed in a string-only struct. A returned string may keep its Go
-input's backing storage alive; use `strings.Clone` when retaining a small part
-of a much larger input is undesirable.
+A struct value or pointer to a struct whose JSON-visible fields (including
+fields promoted from embedded value structs) are plain scalars (`string`,
+`bool`, integer types and `float64`) can skip that JSON round trip: `FromGo`
+builds the same ordinary object directly and shares immutable Go string
+contents. This path supports field names, `-`, `omitempty` and `omitzero`
+(without a custom `IsZero` method), preserving field order and snapshot
+semantics. Structs with `json.Number`, `float32`, nested structs, containers,
+pointer fields, embedded struct pointers, `,string` or other tag options,
+custom marshal methods, or non-finite floats retain the JSON path. This avoids
+allocating and parsing a second copy of a document's text when it is passed
+in a plain struct or pointer to one. A returned string may keep its Go input's
+backing storage alive; use `strings.Clone` when retaining a small part of a
+much larger input is undesirable.
 
 Channels, functions other than `NativeFunc`, complex numbers and values that
 `json.Marshal` rejects return an error. So do an `error` and a struct none
