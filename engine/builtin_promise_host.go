@@ -87,6 +87,24 @@ func (o *Object) PromiseResult() (state PromiseState, result Value, ok bool) {
 	return d.state, d.result, true
 }
 
+// MarkPromiseHandled records that the host consumes p's rejection and
+// returns false for nil or a non-Promise. Call it on the realm that tracks
+// p's rejections, from the goroutine that uses the realm. A first mark on
+// an already rejected promise notifies the rejection tracker. Marking a
+// pending promise suppresses a future unhandled rejection. It schedules
+// no jobs and does not run JavaScript.
+func (r *Realm) MarkPromiseHandled(p *Object) bool {
+	if p == nil {
+		return false
+	}
+	d, ok := dataOk(p, kindPromise)
+	if !ok {
+		return false
+	}
+	r.markPromiseHandled(p, d)
+	return true
+}
+
 // SetPromiseRejectionTracker registers f to be called when a promise is
 // rejected with no handler (PromiseRejectionReject) and when a promise so
 // rejected gets its first handler (PromiseRejectionHandle), synchronously,

@@ -65,6 +65,19 @@ func PromiseResult(p Value) (state PromiseState, result Value, ok bool) {
 	return p.AsObject().PromiseResult()
 }
 
+// MarkPromiseHandled records that the host consumes p's rejection and
+// returns false when p is not a promise. Call it on the runtime that
+// tracks p's rejections, from the goroutine that uses the runtime. A
+// first mark on an already rejected promise notifies the rejection
+// tracker. Marking a pending promise suppresses a future unhandled
+// rejection. It schedules no jobs and does not run JavaScript.
+func (rt *Runtime) MarkPromiseHandled(p Value) bool {
+	if !p.IsObject() {
+		return false
+	}
+	return rt.realm.MarkPromiseHandled(p.AsObject())
+}
+
 // SetPromiseRejectionTracker registers f to be called when a promise is
 // rejected with no handler (PromiseRejectionReject) and when a promise so
 // rejected gets its first handler (PromiseRejectionHandle), ECMAScript's
