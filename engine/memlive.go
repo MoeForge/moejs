@@ -1750,7 +1750,7 @@ func (w *liveWalker) buffer(b *arrayBuffer) {
 		return
 	}
 	w.size += int64(unsafe.Sizeof(arrayBuffer{}))
-	if cap(b.data) != 0 && w.mark(unsafe.Pointer(unsafe.SliceData(b.data))) {
+	if !b.externallyAccounted && cap(b.data) != 0 && w.mark(unsafe.Pointer(unsafe.SliceData(b.data))) {
 		w.size += int64(cap(b.data))
 	}
 }

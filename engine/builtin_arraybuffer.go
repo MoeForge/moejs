@@ -80,9 +80,11 @@ const maxBufferLength = 1<<31 - 1
 // [[ArrayBufferMaxByteLength]], -1 for a fixed-length buffer. A detached
 // buffer has no data; every access checks detached.
 type arrayBuffer struct {
-	data     []byte
-	max      int
-	detached bool
+	data                []byte                // offset 0..24  (JIT ABDataPtr=0, ABDataLen=8)
+	detachKey           *ArrayBufferDetachKey // offset 24..32 (GC pointer scan stops at 32)
+	detached            bool                  // offset 32     (JIT ABDetached=32)
+	externallyAccounted bool                  // offset 33
+	max                 int32                 // offset 36..40
 }
 
 func (b *arrayBuffer) resizable() bool { return b.max >= 0 }
@@ -95,7 +97,7 @@ type bufferObject struct {
 
 // newBufferObject creates a buffer of class ClassArrayBuffer or
 // ClassSharedArrayBuffer with the given prototype and payload.
-func (r *Realm) newBufferObject(proto *Object, class Class, data []byte, maxLen int) *Object {
+func (r *Realm) newBufferObject(proto *Object, class Class, data []byte, maxLen int32) *Object {
 	r.markPrototype(proto)
 	bo := &bufferObject{buf: arrayBuffer{data: data, max: maxLen}}
 	r.chargeObject(unsafe.Sizeof(bufferObject{}))
@@ -132,7 +134,7 @@ func (r *Realm) allocateBuffer(newTarget, ctor, defaultProto *Object, class Clas
 	if length > maxBufferLength || maxLen > maxBufferLength || r.overBudget(int(length)) {
 		return nil, r.RangeError("Array buffer allocation failed")
 	}
-	return r.newBufferObject(proto, class, r.newBytes(int(length), int(length)), int(maxLen)), nil
+	return r.newBufferObject(proto, class, r.newBytes(int(length), int(length)), int32(maxLen)), nil
 }
 
 // newBytes returns a zeroed data block of length n and capacity c, aligned
@@ -183,12 +185,27 @@ func thisBuffer(r *Realm, this Value, class Class, method string) (*arrayBuffer,
 	return nil, r.TypeError("Method %s called on incompatible receiver %s", method, r.DisplayString(this))
 }
 
+// ArrayBufferDetachKey permits only the owning host to detach a buffer.
+type ArrayBufferDetachKey struct{ reserved byte }
+
 // DetachArrayBuffer implements DetachArrayBuffer(v) for a host: v must be
 // an ArrayBuffer (not a SharedArrayBuffer). Its data is released and every
 // view over it becomes out of bounds.
 func (r *Realm) DetachArrayBuffer(v Value) error {
+	return r.DetachArrayBufferWithKey(v, nil)
+}
+
+// DetachArrayBufferWithKey detaches a host buffer only with its original key.
+// It must be called on the realm's owner goroutine.
+func (r *Realm) DetachArrayBufferWithKey(v Value, key *ArrayBufferDetachKey) error {
 	if v.IsObject() && v.AsObject().class == ClassArrayBuffer {
 		if b, ok := extDataOk(v.AsObject(), kindArrayBuffer); ok {
+			if b.detachKey != key {
+				if key == nil {
+					return r.TypeError("ArrayBuffer has a host detach key")
+				}
+				return r.TypeError("ArrayBuffer detach key mismatch")
+			}
 			b.data, b.detached = nil, true
 			return nil
 		}
@@ -210,6 +227,26 @@ func (r *Realm) NewArrayBuffer(data []byte) (*Object, error) {
 	}
 	b := r.binaryIntr()
 	return r.newBufferObject(b.ArrayBufferPrototype, ClassArrayBuffer, data[:len(data):len(data)], -1), nil
+}
+
+// ArrayBufferOptions describes host ownership of borrowed memory.
+// ExternallyAccounted is only for memory bounded by a separate host budget;
+// clones and slices allocate ordinary JavaScript memory and remain charged.
+type ArrayBufferOptions struct {
+	DetachKey           *ArrayBufferDetachKey
+	ExternallyAccounted bool
+}
+
+// NewArrayBufferWithOptions wraps host memory without copying. A DetachKey
+// prevents JavaScript transfer from detaching the buffer.
+func (r *Realm) NewArrayBufferWithOptions(data []byte, opts ArrayBufferOptions) (*Object, error) {
+	object, err := r.NewArrayBuffer(data)
+	if err == nil {
+		buffer := extDataOf(object, kindArrayBuffer)
+		buffer.detachKey = opts.DetachKey
+		buffer.externallyAccounted = opts.ExternallyAccounted
+	}
+	return object, err
 }
 
 // BufferData returns the data of an ArrayBuffer or SharedArrayBuffer, or
@@ -263,6 +300,19 @@ func (r *Realm) resizeBytes(data []byte, n, maxLen int) ([]byte, error) {
 		return nil, err
 	}
 	return moved, nil
+}
+
+// copyExternalBytes allocates and charges a fresh JS-owned data block of
+// length n and copies up to min(n, len(src)) bytes from src into it.
+func (r *Realm) copyExternalBytes(src []byte, n int) ([]byte, error) {
+	if err := r.reserve(n); err != nil {
+		return nil, err
+	}
+	data := newBytes(n, n)
+	if err := r.copyBytes(data, src); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 // copyBytesChunk is how many bytes copyBytes moves between interrupt
@@ -453,7 +503,7 @@ func arrayBufferMaxByteLength(r *Realm, this Value, args []Value) (Value, error)
 		return Undefined(), err
 	}
 	if b.resizable() && !b.detached {
-		return IntValue(b.max), nil
+		return IntValue(int(b.max)), nil
 	}
 	return IntValue(len(b.data)), nil
 }
@@ -493,7 +543,7 @@ func arrayBufferResize(r *Realm, this Value, args []Value) (Value, error) {
 	if n > int64(b.max) {
 		return Undefined(), r.RangeError("ArrayBuffer.prototype.resize: invalid length %d", n)
 	}
-	data, err := r.resizeBytes(b.data, int(n), b.max)
+	data, err := r.resizeBytes(b.data, int(n), int(b.max))
 	if err != nil {
 		return Undefined(), err
 	}
@@ -588,6 +638,9 @@ func (r *Realm) arrayBufferCopyAndDetach(this, newLength Value, preserveResizabi
 	if b.detached {
 		return Undefined(), r.TypeError("Cannot perform %s on a detached ArrayBuffer", method)
 	}
+	if b.detachKey != nil {
+		return Undefined(), r.TypeError("ArrayBuffer has a host detach key")
+	}
 	maxLen := int64(-1)
 	if preserveResizability && b.resizable() {
 		maxLen = int64(b.max)
@@ -598,12 +651,17 @@ func (r *Realm) arrayBufferCopyAndDetach(this, newLength Value, preserveResizabi
 	if n > maxBufferLength {
 		return Undefined(), r.RangeError("Array buffer allocation failed")
 	}
-	data, err := r.resizeBytes(b.data, int(n), int(maxLen))
+	var data []byte
+	if b.externallyAccounted {
+		data, err = r.copyExternalBytes(b.data, int(n))
+	} else {
+		data, err = r.resizeBytes(b.data, int(n), int(maxLen))
+	}
 	if err != nil {
 		return Undefined(), err
 	}
 	b.data, b.detached = nil, true
-	return ObjectValue(r.newBufferObject(r.binaryIntr().ArrayBufferPrototype, ClassArrayBuffer, data, int(maxLen))), nil
+	return ObjectValue(r.newBufferObject(r.binaryIntr().ArrayBufferPrototype, ClassArrayBuffer, data, int32(maxLen))), nil
 }
 
 // --- SharedArrayBuffer ----------------------------------------------------------------
@@ -648,7 +706,7 @@ func sharedArrayBufferMaxByteLength(r *Realm, this Value, args []Value) (Value, 
 		return Undefined(), err
 	}
 	if b.resizable() {
-		return IntValue(b.max), nil
+		return IntValue(int(b.max)), nil
 	}
 	return IntValue(len(b.data)), nil
 }
@@ -669,7 +727,7 @@ func sharedArrayBufferGrow(r *Realm, this Value, args []Value) (Value, error) {
 	if n < int64(len(b.data)) || n > int64(b.max) {
 		return Undefined(), r.RangeError("SharedArrayBuffer.prototype.grow: invalid length %d", n)
 	}
-	data, err := r.resizeBytes(b.data, int(n), b.max)
+	data, err := r.resizeBytes(b.data, int(n), int(b.max))
 	if err != nil {
 		return Undefined(), err
 	}
