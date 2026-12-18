@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/MoeForge/moejs"
+	"github.com/MoeForge/moejs/internal/jit/execmem"
 )
 
 const setJITChild = "MOEJS_SETJIT_CHILD"
@@ -85,5 +86,45 @@ func TestSetJIT(t *testing.T) {
 	now := moejs.JITEnabled()
 	if got := moejs.SetJIT(!now); got != now || moejs.JITEnabled() != now {
 		t.Fatalf("SetJIT(%v) after a runtime = %v, JITEnabled = %v, want %v", !now, got, moejs.JITEnabled(), now)
+	}
+}
+
+// TestSetJITFalseSkipsExecmem checks that disabling the JIT before creating
+// the first Runtime avoids allocating executable memory during package init
+// or runtime execution.
+func TestSetJITFalseSkipsExecmem(t *testing.T) {
+	const childEnv = "MOEJS_SETJIT_FALSE_CHILD"
+	if os.Getenv(childEnv) != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestSetJITFalseSkipsExecmem$", "-test.count=1", "-test.v")
+		cmd.Env = append(os.Environ(), childEnv+"=1", "MOEJS_JIT=")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("child failed: %v\n%s", err, out)
+		}
+		return
+	}
+	if st := execmem.ReadStats(); st.Allocs != 0 || st.InUse != 0 {
+		t.Fatalf("execmem allocated during package init: %+v", st)
+	}
+	if moejs.SetJIT(false) || moejs.JITEnabled() {
+		t.Fatal("SetJIT(false) did not disable JIT")
+	}
+	rt := moejs.NewRuntime(moejs.Options{})
+	mod, err := moejs.Compile("loop.js", `export function f() { let s = 0; for (let i = 0; i < 2000; i++) s += i; return s; }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Load(mod); err != nil {
+		t.Fatal(err)
+	}
+	hook, err := mod.Hook("f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Call(hook); err != nil {
+		t.Fatal(err)
+	}
+	if st := execmem.ReadStats(); st.Allocs != 0 || st.InUse != 0 {
+		t.Fatalf("execmem allocated despite SetJIT(false): %+v", st)
 	}
 }

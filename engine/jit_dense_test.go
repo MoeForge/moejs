@@ -127,6 +127,7 @@ function hg(n, m) { var r = 0; for (var k = 0; k < n; k++) r += g(A, m); return 
 // and leaves at every such call, is not killed for those exits
 // (jitOptExitDemoted).
 func TestJITDenseRegions(t *testing.T) {
+	jitFreeze()
 	if !execmem.Available() || !jitCfg.opt || !jitOptArch || jitDStubAddr == 0 || !jitOptFast {
 		t.Skip("needs the D tier's test mode (MOEJS_JIT_OPT=1, MOEJS_JIT_THRESHOLD below 100)")
 	}
