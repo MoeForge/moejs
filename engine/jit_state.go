@@ -69,9 +69,6 @@ func jitReadConfig() jitConfig {
 	c.stats = os.Getenv("MOEJS_JIT_STATS") == "1" || os.Getenv("MOEJS_JIT_STATS") == "2"
 	c.sites = os.Getenv("MOEJS_JIT_STATS") == "2"
 	c.wbExit = os.Getenv("MOEJS_JIT_WBEXIT") == "1"
-	if c.on && !execmem.Available() {
-		c.on = false // no executable memory here: the interpreter runs everything
-	}
 	return c
 }
 
@@ -90,8 +87,19 @@ func jitFreeze() {
 		return
 	}
 	jitSet.mu.Lock()
+	defer jitSet.mu.Unlock()
+	if jitSet.frozen.Load() {
+		return
+	}
+	if jitCfg.on {
+		if !execmem.Available() {
+			jitCfg.on = false
+			jitProtoKeepShape = false
+		} else if jitDStubAddr == 0 {
+			jitDStubAddr = jitBuildDStub()
+		}
+	}
 	jitSet.frozen.Store(true)
-	jitSet.mu.Unlock()
 }
 
 // SetJIT turns the JIT on or off for the process and reports whether it is
@@ -101,24 +109,32 @@ func jitFreeze() {
 func SetJIT(on bool) bool {
 	jitSet.mu.Lock()
 	defer jitSet.mu.Unlock()
-	if jitSet.frozen.Load() || on == jitCfg.on {
+	if jitSet.frozen.Load() {
 		return jitCfg.on
 	}
-	if on && !execmem.Available() {
+	if !on {
+		jitCfg.on = false
+		jitProtoKeepShape = false
 		return false
 	}
-	jitCfg.on = on
-	jitProtoKeepShape = on
-	if on && jitDStubAddr == 0 {
-		jitDStubAddr = jitBuildDStub()
+	if !execmem.Available() {
+		jitCfg.on = false
+		jitProtoKeepShape = false
+		return false
 	}
-	return on
+	jitCfg.on = true
+	jitProtoKeepShape = true
+	return true
 }
 
 // JITEnabled reports whether the JIT is on.
 func JITEnabled() bool {
 	jitSet.mu.Lock()
 	defer jitSet.mu.Unlock()
+	if jitCfg.on && !jitSet.frozen.Load() && !execmem.Available() {
+		jitCfg.on = false
+		jitProtoKeepShape = false
+	}
 	return jitCfg.on
 }
 
