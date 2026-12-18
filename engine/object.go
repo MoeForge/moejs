@@ -1676,10 +1676,16 @@ func (o *Object) DefineOwnAccessorFast(r *Realm, key PropertyKey, get, set *Obje
 // OwnPropertyKeys implements [[OwnPropertyKeys]]: integer indices ascending,
 // then strings in insertion order, then symbols in insertion order.
 func (o *Object) OwnPropertyKeys() []PropertyKey {
+	return o.AppendOwnPropertyKeys(nil)
+}
+
+// AppendOwnPropertyKeys appends [[OwnPropertyKeys]] to caller-owned storage
+// in the same order as OwnPropertyKeys.
+func (o *Object) AppendOwnPropertyKeys(keys []PropertyKey) []PropertyKey {
 	if o.flags&flagHasLazy != 0 {
 		o.resolveAllLazy()
 	}
-	keys := make([]PropertyKey, 0, o.keyCap())
+	keys = slices.Grow(keys, o.keyCap())
 	keys = o.appendIndexKeys(keys)
 	if o.class == ClassArray || o.class == ClassString {
 		keys = append(keys, lengthKey)
