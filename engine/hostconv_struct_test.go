@@ -193,20 +193,20 @@ func TestFromGoStringStructJSON(t *testing.T) {
 	var nilPtrMPtr hostNamedPtrMarshalerPtr
 
 	type allScalars struct {
-		S   string        `json:"s"`
-		B   bool          `json:"b"`
-		I   int           `json:"i"`
-		I8  int8          `json:"i8"`
-		I16 int16         `json:"i16"`
-		I32 int32         `json:"i32"`
-		I64 int64         `json:"i64"`
-		U   uint          `json:"u"`
-		U8  uint8         `json:"u8"`
-		U16 uint16        `json:"u16"`
-		U32 uint32        `json:"u32"`
-		U64 uint64        `json:"u64"`
-		UP  uintptr       `json:"up"`
-		F64 float64       `json:"f64"`
+		S   string          `json:"s"`
+		B   bool            `json:"b"`
+		I   int             `json:"i"`
+		I8  int8            `json:"i8"`
+		I16 int16           `json:"i16"`
+		I32 int32           `json:"i32"`
+		I64 int64           `json:"i64"`
+		U   uint            `json:"u"`
+		U8  uint8           `json:"u8"`
+		U16 uint16          `json:"u16"`
+		U32 uint32          `json:"u32"`
+		U64 uint64          `json:"u64"`
+		UP  uintptr         `json:"up"`
+		F64 float64         `json:"f64"`
 		NS  hostStringNamed `json:"ns"`
 		NB  hostBoolNamed   `json:"nb"`
 		NI  hostIntNamed    `json:"ni"`
@@ -217,9 +217,9 @@ func TestFromGoStringStructJSON(t *testing.T) {
 		S: "hello", B: true,
 		I: -42, I8: math.MinInt8, I16: math.MaxInt16, I32: math.MinInt32, I64: math.MaxInt64,
 		U: 99, U8: math.MaxUint8, U16: math.MaxUint16, U32: math.MaxUint32, U64: math.MaxUint64,
-		UP: uintptr(math.MaxUint64),
+		UP:  ^uintptr(0),
 		F64: -3.141592653589793,
-		NS: "named", NB: true, NI: math.MinInt64, NU: (1 << 53) + 3, NF: hostFloatNamed(negZero),
+		NS:  "named", NB: true, NI: math.MinInt64, NU: (1 << 53) + 3, NF: hostFloatNamed(negZero),
 	}
 
 	type largeInts struct {
