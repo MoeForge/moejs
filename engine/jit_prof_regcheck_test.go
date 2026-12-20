@@ -21,6 +21,7 @@ import (
 // interpreted the row panics in run. With the layouts as they are, all
 // three run.
 func TestJITProfRegCheck(t *testing.T) {
+	jitFreeze()
 	if !execmem.Available() || !jitCfg.opt || !jitOptArch || jitDStubAddr == 0 {
 		t.Skip("needs the D tier (MOEJS_JIT_OPT=1)")
 	}

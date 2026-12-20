@@ -505,8 +505,8 @@ const (
 var _ [0]struct{} = [unsafe.Sizeof(atomic.Pointer[jitRegion]{}) - 8]struct{}{}
 
 // jitDStubAddr is the exit stub's address, the context's dstub of every
-// session (built at init when the D tier is on).
-var jitDStubAddr = jitBuildDStub()
+// session (built lazily in jitFreeze when the D tier is on).
+var jitDStubAddr uintptr
 
 // jitBuildDStub emits the exit stub, which every region exit jumps to with
 // the exit word in ctx.exitPC (opt Conv.ExitStub):
