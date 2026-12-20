@@ -1673,13 +1673,42 @@ func (o *Object) DefineOwnAccessorFast(r *Realm, key PropertyKey, get, set *Obje
 
 // --- key enumeration ------------------------------------------------------------
 
-// OwnPropertyKeys implements [[OwnPropertyKeys]]: integer indices ascending,
-// then strings in insertion order, then symbols in insertion order.
+// OwnPropertyKeys returns o's own property keys in [[OwnPropertyKeys]] order:
+// array indices ascending, then strings in insertion order, then symbols in
+// insertion order.
+//
+// Like AppendOwnPropertyKeys, it resolves lazy state on o in place, returns an
+// empty slice for ClassProxy objects (both proxies and module namespaces)
+// without running traps, and does not enforce the 2^24 typed-array key-listing
+// limit of (*Realm).OwnKeys. Callers needing full [[OwnPropertyKeys]] semantics
+// or inspecting untrusted objects should use (*Realm).OwnKeys.
 func (o *Object) OwnPropertyKeys() []PropertyKey {
+	return o.AppendOwnPropertyKeys(nil)
+}
+
+// AppendOwnPropertyKeys appends o's own property keys to keys and returns the
+// extended slice, in the same order as OwnPropertyKeys (array indices
+// ascending, strings in insertion order, symbols in insertion order).
+//
+// Reusing a heap-allocated slice (keys = o.AppendOwnPropertyKeys(keys[:0]))
+// avoids per-call slice allocations when capacity suffices.
+//
+// AppendOwnPropertyKeys resolves lazy state on o in place (host placeholders,
+// cold/lazy globals, deferred prototypes, shared constant array elements).
+// ClassProxy objects (both proxies and module namespaces) append no keys
+// without running traps; callers needing full [[OwnPropertyKeys]] semantics
+// should use (*Realm).OwnKeys. Typed arrays are not bounded by the 2^24
+// key-listing limit enforced by (*Realm).OwnKeys; callers inspecting untrusted
+// objects should guard ClassTypedArray or use (*Realm).OwnKeys.
+func (o *Object) AppendOwnPropertyKeys(keys []PropertyKey) []PropertyKey {
 	if o.flags&flagHasLazy != 0 {
 		o.resolveAllLazy()
 	}
-	keys := make([]PropertyKey, 0, o.keyCap())
+	if n := o.keyCap(); cap(keys) == 0 {
+		keys = make([]PropertyKey, 0, n)
+	} else if cap(keys)-len(keys) < n {
+		keys = slices.Grow(keys, n)
+	}
 	keys = o.appendIndexKeys(keys)
 	if o.class == ClassArray || o.class == ClassString {
 		keys = append(keys, lengthKey)
