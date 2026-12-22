@@ -920,6 +920,9 @@ func jcNew(L *Lower) bool {
 	// getter is the New's, with nothing done).
 	ctor, inGoThis := a.NewLabel(), a.NewLabel()
 	ctorSite := L.addSite(L.lightSite(jitCtorLight, A+1, jitExitCtor, nil, []int{A}, ctor))
+	// Save the checked entry across jcNewThis and its possible exit to
+	// Go. Another realm can withdraw it (jitDenseNote) in the meantime.
+	a.Store(masm.W64, L.Ctx(jitCtxScratch), masm.R2)
 	jcNewThis(L, A, inGoThis)
 	a.Bind(ctor)
 	a.Defer(func() {
@@ -927,7 +930,7 @@ func jcNew(L *Lower) bool {
 		L.emitExit(ctorSite)
 	})
 	L.LoadReg(masm.R0, masm.R1, A)
-	jcLoadEntry(a, masm.R2, masm.R0)
+	a.Load(masm.W64, masm.R2, L.Ctx(jitCtxScratch))
 	// The call word: the New's, with this given (no CallUndefThis).
 	cw := w &^ (bytecode.CallUndefThis << 24)
 	if above {

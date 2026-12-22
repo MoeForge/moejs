@@ -440,15 +440,17 @@ func jitEmitRegionCheck(L *Lower, hi int, in masm.Label, jump bool) {
 	a := L.A
 	d := L.code.d
 	enter := a.NewLabel()
+	// Another realm can clear the slot at any time. Jump to the entry
+	// we tested. d.regs keeps even an invalidated region alive.
 	a.MovePtr(masm.R0, uintptr(unsafe.Pointer(&d.slot[hi])))
-	a.BranchCmpMemImm(masm.Ne, masm.W64, masm.Mem(masm.R0, 0), 0, enter)
+	a.Load(masm.W64, masm.R0, masm.Mem(masm.R0, 0))
+	a.BranchCmpImm(masm.Ne, masm.W64, masm.R0, 0, enter)
 	if jump {
 		a.Jump(in)
 	}
 	emit := func() {
 		a.Bind(enter)
 		a.BranchCmpMemImm(masm.Ne, masm.W64, L.Ctx(jitCtxMemLim), 0, in)
-		a.Load(masm.W64, masm.R0, masm.Mem(masm.R0, 0))
 		a.JumpReg(masm.R0)
 	}
 	if jump {
