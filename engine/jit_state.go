@@ -168,6 +168,7 @@ var jitStats struct {
 	wbFlushes, wbWords                    atomic.Int64      // barrier log flushes and the words they applied (jitWBFlush)
 	denseDemoted                          atomic.Int64      // call-dense code demoted to run (jitDenseNote)
 	idleShort, idleLoop                   atomic.Int64      // small code demoted for idle sessions (noteRun): short, with a loop
+	stepDemoted                           atomic.Int64      // frequent interpreter steps (noteRun)
 	reasons                               sync.Map          // string -> *atomic.Int64: why functions were not compiled
 }
 
@@ -319,6 +320,9 @@ func jitWriteStats(w io.Writer) {
 	if n, m := jitStats.idleShort.Load(), jitStats.idleLoop.Load(); n+m != 0 {
 		fmt.Fprintf(w, "moejs-jit: idle code demoted: short %d, with a loop %d\n", n, m)
 	}
+	if n := jitStats.stepDemoted.Load(); n != 0 {
+		fmt.Fprintf(w, "moejs-jit: frequent interpreter steps demoted %d\n", n)
+	}
 	for _, e := range []struct {
 		what string
 		n    *[256]atomic.Int64
@@ -395,26 +399,46 @@ func jitWriteStats(w io.Writer) {
 // template, shared by every realm and every closure of it (convention 3).
 type jitFunc struct {
 	hot         atomic.Uint32 // calls counted while interpreted
-	limit       atomic.Uint32 // the calls after which it is compiled, plus one (0: not computed yet; jitLimit)
+	limit       atomic.Uint32 // jitLimit plus one, saturated (0: not computed yet)
 	state       atomic.Uint32 // jitFunc* states
 	code        atomic.Pointer[jitCode]
 	jitFuncProf // the D tier's feedback (jit_opt_fb.go)
 }
 
-// jitLimit returns the calls after which code is compiled: the threshold,
-// or for a function with a loop (a backward jump) a 64th of it: such a
-// function may run long at each of few calls (a scheduler, a benchmark's
-// driver), and the interpreter, which the JIT does not change, cannot
-// count its loop's iterations.
+// jitLimit normally gives loops a head start: a function with a backward
+// jump can run long in just a few calls, and run doesn't count trips.
+//
+// Compiling a large function for a short loop can cost more than all its
+// calls. At one interpreter-only instruction per tiny function's worth
+// of code or more, look for a loop that can stay native even if the
+// rest of the function often steps. Count IterNext as a possible step
+// here: its array fast path has a template, but IterInit can sit just
+// outside the loop. Track the last such site to check each backward
+// jump in constant time, even for nested loops.
 func jitLimit(code *bytecode.Function) uint32 {
 	t := jitCfg.threshold
+	loop, clean := false, false
+	steps, last := 0, -1
 	for pc := 0; pc < len(code.Code); pc += 1 + bytecode.Op(code.Code[pc]).ExtraWords() {
-		if int(bytecode.Op(code.Code[pc])) >= bytecode.OpCount {
+		op := bytecode.Op(code.Code[pc])
+		if int(op) >= bytecode.OpCount {
 			return t // an unknown op: run throws there, and jitEligible refuses the code
 		}
-		if jitBackward(code.Code, pc) {
-			return t >> 6
+		if jitTemplates[op] == nil {
+			steps++
+			last = pc
+		} else if op == bytecode.IterNext {
+			last = pc
 		}
+		if jitBackward(code.Code, pc) {
+			loop = true
+			if bytecode.JumpTarget(pc, code.Code[pc]) > last {
+				clean = true
+			}
+		}
+	}
+	if loop && (clean || len(code.Code) <= jitShortWords || steps*jitTinyWords < len(code.Code)) {
+		return t >> 6
 	}
 	return t
 }
@@ -487,7 +511,7 @@ var jitEntryPath = []int32{jitFDMeta, jitMetaConsts, -8}
 // template of meta: funcJIT when the JIT is on and may compile the
 // template, so that its calls reach jitCallOther; FuncBytecode otherwise,
 // and once Go's calls of the compiled template run it in run
-// (jitCode.inRun).
+// (jitCode.inRun) unless the D tier still needs sessions.
 // Inlined: with the JIT off at run time a closure costs one load more.
 func jitClosureKind(code *bytecode.Function, meta *funcMeta) FuncKind {
 	if !jitCfg.on {
@@ -518,7 +542,12 @@ func jitClosureKindOn(code *bytecode.Function, meta *funcMeta) FuncKind {
 		f.state.CompareAndSwap(jitFuncCold, jitFuncEligible)
 	}
 	if c := f.code.Load(); c != nil && c.inRun.Load() && jitCfg.threshold != 0 {
-		return FuncBytecode // compiled and run by run when Go calls it: as jitEnterFrame turns the closures
+		if jitCfg.opt {
+			if keep, _ := jitOptSession(c, f); keep {
+				return funcJIT
+			}
+		}
+		return FuncBytecode
 	}
 	return funcJIT
 }

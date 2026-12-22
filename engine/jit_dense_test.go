@@ -196,8 +196,17 @@ function hg(n, m) { var r = 0, q = 1; for (var k = 0; k < n; k++) { r += g(A, m)
 		// Go's look is due at g's next builtin call that leaves: the
 		// code would be demoted (every Call seen, one activation), but
 		// its region is live.
+		if jitProfWanted(f) {
+			t.Fatal("g: pending feedback would mask the live region")
+		}
 		c.dense.acts, c.dense.tick = 0, 0
+		jitCfg.stats = true
+		before := jitDStats.KeptForRegion.Load()
 		run(t, r, "g(A, 2)")
+		jitCfg.stats = saved.stats
+		if got := jitDStats.KeptForRegion.Load() - before; got != 0 {
+			t.Fatalf("g: dense probe counted %d sessions kept for a region, want zero", got)
+		}
 		if c.demoted() || c.inRun.Load() || live(c) != reg {
 			t.Fatalf("g with a live region: demoted %v (inRun %v), region live %v; want not demoted, region live",
 				c.demoted(), c.inRun.Load(), live(c) == reg)
@@ -217,8 +226,8 @@ function hg(n, m) { var r = 0, q = 1; for (var k = 0; k < n; k++) { r += g(A, m)
 		if x, err := jitOptCompile(c, c.d, fd.code, reg.hi, snap); !errors.Is(err, errOptDemoted) {
 			t.Fatalf("compile of demoted g: %v, %v; want %v", x != nil, err, errOptDemoted)
 		}
-		if live(c) != nil || jitOptKeepSession(c, fd) {
-			t.Fatalf("demoted g: a region live %v, sessions kept %v; want neither", live(c) != nil, jitOptKeepSession(c, fd))
+		if keep, _ := jitOptSession(c, f); live(c) != nil || keep {
+			t.Fatalf("demoted g: a region live %v, sessions kept %v; want neither", live(c) != nil, keep)
 		}
 		if v, err := jitRunSource(t, r, "g(A, 200)"); err != nil || v.String() != "400" {
 			t.Fatalf("g(A, 200) = %v, %v; want 400", v, err)

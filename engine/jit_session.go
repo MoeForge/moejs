@@ -31,6 +31,16 @@ import (
 // long an interrupt or a stop-the-world waits (convention 7).
 const jitFuel = 1 << 16
 
+// Until exhaustion, ticks used = fuel0 - ctx.fuel - ctx.d.fuelCut.
+// setFuel adjusts fuel0 for Go budget changes. The D exit stub instead
+// adds any fuel it discards to fuelCut, which survives later refills.
+func (s *jitSess) setFuel(ctx *jitCtx, n int64) {
+	if !s.exhausted {
+		s.fuel0 += n - ctx.fuel
+	}
+	ctx.fuel = n
+}
+
 // jitSafepoint is the fuel exit's synchronous safe point. Native
 // code is never an async safe point (no Go function's PC), jitEnter is
 // NOSPLIT|NOFRAME, and the fuel exit's Go code (refill, poll the interrupt
@@ -145,23 +155,28 @@ func (r *Realm) jitEnterFrame(fn *Object, fd *FunctionData, this Value, args []V
 		}
 		return r.enterFrame(fn, fd, this, args)
 	}
-	if c.inRun.Load() && jitCfg.threshold != 0 && !(jitCfg.opt && jitOptKeepSession(c, fd)) {
-		// Tiny code, or small code whose sessions run idle (no native
-		// call, a loop's body once at most), entered from Go runs in run,
-		// which costs less than a session (jitCode.inRun); the test mode
-		// (threshold 0) runs every compiled function natively. The
-		// closure takes the plain kind, so that Go's calls of it take the
-		// interpreter's own paths (callValue's and callAt's frame set up
-		// in line) rather than this one; native calls still call it
-		// natively (jcCalleeEntry).
-		// With the D tier some closures keep their sessions
-		// (jitOptKeepSession), and the stats count the closures of code
-		// with loop headers that move ("loop code in run").
-		if jitCfg.stats && c.d != nil && len(c.d.hdrs) > 0 {
-			jitOptLoopInRun(fd, len(c.d.hdrs))
+	var region bool
+	if c.inRun.Load() && jitCfg.threshold != 0 {
+		var keep bool
+		keep, region = jitOptKeepSession(c, fd)
+		if !keep {
+			// Tiny code, or code whose sessions run idle or keep stepping
+			// through the interpreter, entered from Go runs in run,
+			// which costs less than a session (jitCode.inRun); the test mode
+			// (threshold 0) runs every compiled function natively. The
+			// closure takes the plain kind, so that Go's calls of it take the
+			// interpreter's own paths (callValue's and callAt's frame set up
+			// in line) rather than this one; native calls still call it
+			// natively (jcCalleeEntry).
+			// With the D tier some closures keep their sessions
+			// (jitOptKeepSession), and the stats count the closures of code
+			// with loop headers that move ("loop code in run").
+			if jitCfg.stats && c.d != nil && len(c.d.hdrs) > 0 {
+				jitOptLoopInRun(fd, len(c.d.hdrs))
+			}
+			fd.kind = FuncBytecode
+			return r.enterFrame(fn, fd, this, args)
 		}
-		fd.kind = FuncBytecode
-		return r.enterFrame(fn, fd, this, args)
 	}
 	if fd.realm != r || fd.icBase == icUnbound && fd.meta.dyn&dynFlag != 0 {
 		return r.enterFrame(fn, fd, this, args)
@@ -190,7 +205,12 @@ func (r *Realm) jitEnterFrame(fn *Object, fd *FunctionData, this Value, args []V
 	if len(c.calls) > 0 && !c.short {
 		n = max(n, jitFramesC)
 	}
-	switch n = max(n, int(c.frames.Load())); {
+	n = max(n, int(c.frames.Load()))
+	// Count the original region decision only if a session will start.
+	if region && jitCfg.stats && n <= jitFramesX {
+		jitDStats.KeptForRegion.Add(1)
+	}
+	switch {
 	case n <= jitFramesS:
 		return r.jitSessionS(c, fn, fd, this, args)
 	case n <= jitFramesM:
@@ -217,7 +237,10 @@ func (r *Realm) jitCodeFor(fd *FunctionData) *jitCode {
 	}
 	lim := f.limit.Load()
 	if lim == 0 {
-		lim = jitLimit(fd.code) + 1
+		lim = jitLimit(fd.code)
+		if lim < ^uint32(0) { // zero marks an uncached limit
+			lim++
+		}
 		f.limit.Store(lim)
 	}
 	if f.state.Load() == jitFuncFailed || f.hot.Add(1) < lim {
@@ -362,6 +385,12 @@ func (r *Realm) jitRun(frames []Value, c *jitCode, fi, base int, fn *Object, fd 
 	// them (jit_opt.go).
 	var fs *jitFunc
 	defer func() {
+		// Exhaustion breaks the streak in completion order, including
+		// sessions ended by a profiling window, throw or interrupt.
+		// Other non-native returns leave the streak unchanged.
+		if (s.exhausted || ctx.fuel < 0) && jitCfg.threshold != 0 {
+			c.updateStreak(false)
+		}
 		if pool != nil {
 			pool.release(ctx.poolIdx, ctx.pool2Idx)
 		}
@@ -386,7 +415,6 @@ func (r *Realm) jitRun(frames []Value, c *jitCode, fi, base int, fn *Object, fd 
 				ctx.fuel = n
 			}
 		}
-		s.dFuel0 = ctx.fuel // the idle measure's start (jitIdleLeftD)
 		if f := fs; jitProfWanted(f) {
 			// A profiling window asked for this template's feedback: the
 			// whole frame runs in Go, recorded (jit_opt_fb.go).
@@ -397,6 +425,7 @@ func (r *Realm) jitRun(frames []Value, c *jitCode, fi, base int, fn *Object, fd 
 			panic("engine: JIT: a profiled frame did not end")
 		}
 	}
+	s.fuel0 = ctx.fuel
 	ctx.realm = uintptr(unsafe.Pointer(r))
 	ctx.depthAt = uintptr(unsafe.Pointer(&r.callDepth))
 	ctx.intr = uintptr(unsafe.Pointer(&r.interruptFlag))
@@ -455,17 +484,9 @@ session:
 				// caller counted and uncounts.
 				r.callDepth++
 				r.jitEnd(&s)
-				if c.idleFuel != 0 && jitCfg.threshold != 0 {
-					left := ctx.fuel
-					if s.busy {
-						// The fuel was refilled (or, with the D tier, Go
-						// ran JavaScript for the session): no idle
-						// session, however little of the refill it took.
-						left = 0
-					} else if jitCfg.opt {
-						left = jitIdleLeftD(&s, left)
-					}
-					c.noteRun(left)
+				if jitCfg.threshold != 0 && !s.exhausted && ctx.fuel >= 0 && !c.inRun.Load() &&
+					(c.idleFuel != 0 || s.steps != 0 || c.idle.Load() != 0) {
+					c.noteRun(&s, ctx.fuel+ctx.d.fuelCut)
 				}
 				return frames[0], nil
 			}
@@ -564,18 +585,18 @@ session:
 		)
 		if ctx.exit == jitExitEntry {
 			// A callee's entry refused t's native call: Go makes it, once
-			// the fuel is back and a pending interrupt is seen. (The
-			// callee is compiled code, a call of JavaScript: the session
-			// is busy under D too, jitIdleLeftD.)
+			// the fuel is back and a pending interrupt is seen.
 			pc = t.c.callPC(uint64(ctx.retPC))
 			if ctx.fuel < 0 {
 				// The fuel ran out at the entry (its last guard, which
 				// leaves it at -1; the others refuse before it): a fuel
 				// exit's safe point (jitSafepoint), before the refill.
 				jitSafepoint()
+				s.exhausted = true
+			} else {
+				s.refused = true
 			}
-			ctx.fuel = jitFuel
-			s.busy = true // the refill (noteRun)
+			s.setFuel(&ctx, jitFuel)
 			apply := bytecode.Op(t.fd.code.Code[pc]) == bytecode.ApplyArguments
 			if apply {
 				// jitApplyArguments counted apply's depth before the call,
@@ -619,7 +640,7 @@ session:
 				if err == nil {
 					addr = t.c.at(pc + 1 + bytecode.Op(w).ExtraWords())
 					if t.c.d != nil {
-						jitOptCallDone(&ctx, &t, pc) // a region's call goes on in the baseline
+						jitOptCallDone(&ctx, &s, &t, pc) // a region's call goes on in the baseline
 					}
 					continue
 				}
@@ -685,8 +706,13 @@ session:
 					continue
 				}
 			case jitExitFuel:
-				ctx.fuel = jitFuel
-				s.busy = true  // the refill (noteRun)
+				// BackEdgeTo checks for interrupts before consuming fuel.
+				// A poll alone cannot break the streak or undo an earlier
+				// exhaustion. Account for the top-up if execution resumes.
+				if ctx.fuel < 0 {
+					s.exhausted = true
+				}
+				s.setFuel(&ctx, jitFuel)
 				jitSafepoint() // after the barrier flush (above), as every exit's Go code
 				if r.interruptFlag.Load() != 0 {
 					r.jitPublish(frames, &s, &t, pc, true) // the measurement reads the registers there
@@ -711,7 +737,7 @@ session:
 				}
 				r.jitPublishCall(frames, &ctx, &s, &t, pc)
 				if jitCfg.opt && jitCalleeJS(frames[t.f+int(bytecode.DecodeA(t.fd.code.Code[pc]))]) {
-					s.busy = true // Go runs JavaScript for it (jitIdleLeftD)
+					s.calledJS = true // Go runs JavaScript for it (jitCode.noteRun)
 					if t.c.d != nil && ctx.exitPC != 0 {
 						// Right after a region's exit at the Call? (A
 						// callee of demoted code, jit_opt.go.)
@@ -932,6 +958,9 @@ func jitEnvLight(*Realm, *jitSite, jitLightWideIn) (Value, bool) { return Value{
 // call (a return) or at a handler (a throw). done reports that the session
 // ends, with res and err.
 func (r *Realm) jitStepOp(frames []Value, ctx *jitCtx, s *jitSess, t *jitTop, pc int) (addr uintptr, res Value, done bool, err error) {
+	if t.k == 0 {
+		s.steps++
+	}
 	st := &r.interp
 	r.jitPublishOp(frames, ctx, s, t, pc)
 	fi, base := s.fi0+t.k, s.base0+t.f-jitRegBase

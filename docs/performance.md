@@ -345,7 +345,7 @@ at package initialization, before `main`.
 | Setting | Default | Effect |
 |---|---|---|
 | `MOEJS_JIT` | on | `0` disables the JIT; any other value leaves it on. |
-| `MOEJS_JIT_THRESHOLD` | `1000` | Calls before compilation; functions with backward jumps use one sixty-fourth of this threshold. `0` compiles eligible functions on their first call. |
+| `MOEJS_JIT_THRESHOLD` | `1000` | Calls before compilation. Functions with loops usually use one sixty-fourth of this threshold. Large functions with frequent interpreter fallbacks may use the full threshold. `0` compiles eligible functions on their first call. |
 | `MOEJS_JIT_OPT` | on | `0` disables the optimizing tier D, leaving the baseline JIT. |
 | `MOEJS_JIT_STATS` | off | `1` enables diagnostic counters and compilation progress on stderr; `2` also counts exits by site. |
 | `MOEJS_JIT_WBEXIT` | off | `1` uses exits to Go for heap pointer stores during GC marking instead of the buffered write barrier. |

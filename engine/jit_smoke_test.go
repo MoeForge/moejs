@@ -10,12 +10,15 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
 
+	"github.com/MoeForge/moejs/bytecode"
 	"github.com/MoeForge/moejs/compiler"
 	"github.com/MoeForge/moejs/internal/jit/execmem"
 	"github.com/MoeForge/moejs/syntax"
@@ -299,7 +302,7 @@ func TestJITIdleSessions(t *testing.T) {
 	saved, fast := jitCfg, jitOptFast
 	defer func() { jitCfg, jitOptFast = saved, fast }()
 	const heavy = "{s+=o.x*i+o.y;o.x=s&7}" // 3x the light body's instructions (js/sa/h<a>.js)
-	// The rule holds with the D tier on too (jitIdleLeftD: its sessions
+	// The rule holds with the D tier on too (jitCode.noteRun: its sessions
 	// start on the fuel the template's last one left), on its own fuel:
 	// the test mode's 64 (jitOptFast) runs out every few sessions, at the
 	// entry or at a back edge depending on its phase, and a back edge's
@@ -355,6 +358,198 @@ var r=0, o={x:1,y:2}; for (var k=0;k<200;k++) r+=g(%d,o); r`, c.body, c.a)
 				t.Errorf("D %v, %s, g(%d): closure kind %v, want the plain kind %v", d, c.body, c.a, fd.kind, c.idle)
 			}
 		}
+	}
+}
+
+// TestJITLoopLimit checks the size and density cutoffs and the extent
+// of each loop, including its first instruction.
+func TestJITLoopLimit(t *testing.T) {
+	jitFreeze()
+	saved := jitCfg
+	defer func() { jitCfg = saved }()
+	jitCfg.threshold = jitDefaultThreshold
+	const early = jitDefaultThreshold >> 6
+	check := func(code *bytecode.Function, want uint32) {
+		t.Helper()
+		if got := jitLimit(code); got != want {
+			t.Fatalf("%d words: limit %d, want %d", len(code.Code), got, want)
+		}
+	}
+	for _, tc := range []struct {
+		words, steps int
+		want         uint32
+	}{
+		{jitShortWords - 1, 8, early},
+		{jitShortWords, 8, early},
+		{jitShortWords + 1, 8, jitDefaultThreshold},
+		{4 * jitTinyWords, 3, early},
+		{4 * jitTinyWords, 4, jitDefaultThreshold},
+		{4 * jitTinyWords, 5, jitDefaultThreshold},
+	} {
+		code := &bytecode.Function{Code: make([]uint32, tc.words)}
+		for i := range code.Code {
+			code.Code[i] = uint32(bytecode.LoadUndef)
+		}
+		for i := range tc.steps {
+			code.Code[i] = uint32(bytecode.PushEnv)
+		}
+		check(code, jitDefaultThreshold)
+		code.Code[tc.words-1] = bytecode.EncodeAsBx(bytecode.Jmp, 0, -int16(tc.words))
+		check(code, tc.want)
+	}
+
+	// A cold prefix followed by a loop over native arithmetic.
+	code := &bytecode.Function{Code: make([]uint32, 4*jitTinyWords)}
+	w := code.Code
+	for i := range w {
+		w[i] = uint32(bytecode.Add)
+	}
+	for i := range 8 {
+		w[i] = uint32(bytecode.PushEnv)
+	}
+	w[8], w[9] = uint32(bytecode.GetProp), bytecode.EncodeAsBx(bytecode.Jmp, 0, -2)
+	check(code, jitDefaultThreshold) // data, not a jump
+	w[9] = 255
+	w[20] = bytecode.EncodeAsBx(bytecode.Jmp, 0, -11)
+	check(code, early) // data, not an unknown opcode
+	w[10] = uint32(bytecode.IterNext)
+	check(code, jitDefaultThreshold)
+	w[30] = bytecode.EncodeAsBx(bytecode.Jmp, 0, -10)
+	check(code, early) // the second loop suffices
+	w[31] = 255
+	check(code, jitDefaultThreshold)
+}
+
+func TestJITLoopLimitMax(t *testing.T) {
+	r := NewRealm()
+	saved := jitCfg
+	defer func() { jitCfg = saved }()
+	jitCfg.on, jitCfg.threshold = true, math.MaxUint32
+	v, err := jitRunSource(t, r, "(function f(x){return x+1})")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd := v.AsObject().funcData()
+	f := jitFuncOf(fd.meta)
+	for i := range 2 {
+		if r.jitCodeFor(fd) != nil || f.limit.Load() != math.MaxUint32 || f.hot.Load() != uint32(i+1) {
+			t.Fatalf("call %d: limit %d, hot %d", i+1, f.limit.Load(), f.hot.Load())
+		}
+	}
+	if !execmem.Available() {
+		return
+	}
+	// Stop one call short, then race through the saturated limit.
+	// jitCodeFor only reads the closure and shares the template's atomics.
+	f.hot.Store(math.MaxUint32 - 2)
+	before := jitStats.compiled.Load()
+	if r.jitCodeFor(fd) != nil || f.hot.Load() != math.MaxUint32-1 {
+		t.Fatal("compiled before the saturated limit")
+	}
+	var results [8]*jitCode
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range results {
+		wg.Go(func() {
+			<-start
+			results[i] = r.jitCodeFor(fd)
+		})
+	}
+	close(start)
+	wg.Wait()
+	c := f.code.Load()
+	if c == nil || jitStats.compiled.Load() != before+1 || f.limit.Load() != math.MaxUint32 {
+		t.Fatalf("code %p, compilations %d, limit %d", c, jitStats.compiled.Load()-before, f.limit.Load())
+	}
+	// Calls that wrapped while compilation was pending may return nil.
+	if !slices.Contains(results[:], c) || r.jitCodeFor(fd) != c {
+		t.Fatal("missing compiled code at the saturated limit")
+	}
+}
+
+// TestJITFrequentSteps exercises noteRun with full steps on every trip
+// (copying a captured binding, catching a throw) and with just the setup
+// and end of a fast array iteration. Only Go's calls change course.
+func TestJITFrequentSteps(t *testing.T) {
+	if !execmem.Available() {
+		t.Skip("no executable memory")
+	}
+	jitFreeze()
+	saved, fast := jitCfg, jitOptFast
+	defer func() { jitCfg, jitOptFast = saved, fast }()
+	jitOptFast = false // measure with the normal fuel even under jit_test.sh
+	const src = `function capture() {
+		let n = 0;
+		for (let i = 0; i < 12; i++) { const f = () => i; n += f(); }
+		return n;
+	}
+	function caught() {
+		let n = 0;
+		for (let i = 0; i < 12; i++) { try { throw i; } catch (e) { n += e; } }
+		return n;
+	}
+	function sum(a) { let n = 0; for (const x of a) n += x; return n; }
+	var a = [0,1,2,3,4,5,6,7,8,9,10,11], total = 0;
+	for (var k = 0; k < 100; k++) total += capture() + caught() + sum(a);
+	total`
+	for _, d := range []bool{false, true} {
+		if d && !(saved.opt && jitOptArch) {
+			continue
+		}
+		for _, threshold := range []uint32{64, 0} {
+			jitCfg.on, jitCfg.opt, jitCfg.threshold = true, d, threshold
+			r := NewRealm()
+			v, err := jitRunSource(t, r, src)
+			if err != nil || v.String() != "19800" {
+				t.Fatalf("D %v, threshold %d: got %v, %v", d, threshold, v, err)
+			}
+			for _, name := range []string{"capture", "caught", "sum"} {
+				g, err := r.Global.GetProp(r, InternKey(name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				fd := g.AsObject().funcData()
+				c := jitFuncOf(fd.meta).code.Load()
+				if c == nil || atomic.LoadUint64(&jitSlotOf(fd.meta).bits) == 0 {
+					t.Fatalf("%s: missing native call entry", name)
+				}
+				want := name != "sum" && threshold != 0
+				if c.inRun.Load() != want || (fd.kind == FuncBytecode) != want {
+					t.Errorf("D %v, threshold %d, %s: inRun %v, plain kind %v, want %v",
+						d, threshold, name, c.inRun.Load(), fd.kind == FuncBytecode, want)
+				}
+			}
+		}
+	}
+}
+
+// Interrupted streaks of full steps must not move a function to run.
+func TestJITStepStreak(t *testing.T) {
+	var c jitCode
+	s := jitSess{fuel0: 100, steps: 8}
+	for range jitIdleRuns - 1 {
+		c.noteRun(&s, 76) // exactly three ticks per step
+	}
+	if got := c.idle.Load(); got != jitIdleRuns-1 {
+		t.Fatalf("at boundary: streak %d", got)
+	}
+	c.noteRun(&s, 75) // one tick too many
+	if got := c.idle.Load(); got != 0 {
+		t.Fatalf("over boundary: streak %d", got)
+	}
+	before := jitStats.stepDemoted.Load()
+	for range jitIdleRuns {
+		c.noteRun(&s, 76)
+	}
+	if !c.inRun.Load() || jitStats.stepDemoted.Load() != before+1 {
+		t.Fatal("expected one demotion")
+	}
+	// A concurrent session may already have passed the inRun check.
+	c.idle.Store(jitIdleRuns - 1)
+	c.noteRun(&s, 76)
+	c.noteRun(&s, 75)
+	if c.idle.Load() != jitIdleRuns-1 || jitStats.stepDemoted.Load() != before+1 {
+		t.Fatal("changed counters after demotion")
 	}
 }
 
