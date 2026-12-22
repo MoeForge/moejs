@@ -5,11 +5,13 @@ package engine
 import (
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/MoeForge/moejs/bytecode"
 	"github.com/MoeForge/moejs/internal/jit/execmem"
+	"github.com/MoeForge/moejs/internal/jit/opt"
 )
 
 // D's last OpFuel can leave negative fuel without a fuel or entry exit.
@@ -75,6 +77,89 @@ func TestJITNegativeReturnFuel(t *testing.T) {
 	if c.inRun.Load() || c.idle.Load() != 0 {
 		t.Fatalf("negative fuel: inRun %v, streak %d", c.inRun.Load(), c.idle.Load())
 	}
+}
+
+// A D overflow guard drops the remaining budget. The early return
+// reaches no back edge, so only the two entries count against delete.
+func TestJITFuelGuardReturn(t *testing.T) {
+	r, get := jitStepRealm(t, true, `
+	function sum(n) {
+		var s = 1;
+		while (n !== 0) {
+			s += n;
+			if (s > 100000) return s;
+			n--;
+		}
+		return s;
+	}
+	function child() { return 0; }
+	function root(fn, n, toggle) {
+		delete fn.missing;
+		var s = fn(n);
+		if (!toggle) return s;
+		toggle(); child(); toggle();
+		return fn(n);
+	}
+	child(); child();
+	for (var i = 0; i < 600; i++) sum(400);
+	root(sum, 0); root(sum, 0);`)
+	fn, root := get("sum"), get("root")
+	callee := jitFuncOf(fn.AsObject().funcData().meta).code.Load()
+	if callee == nil || callee.d == nil || len(callee.d.slot) == 0 {
+		t.Fatal("sum has no loop slot")
+	}
+	reg := callee.d.regionAt(0)
+	if reg == nil {
+		t.Fatal("sum has no live loop region")
+	}
+	overflows := func() uint32 {
+		var n uint32
+		for i, e := range reg.reg.Exits {
+			if e.Reason == opt.ExitOverflow {
+				n += atomic.LoadUint32(&reg.cnt[i])
+			}
+		}
+		return n
+	}
+	f := jitFuncOf(root.AsObject().funcData().meta)
+	c := f.code.Load()
+	if c == nil || c.idle.Load() != 1 {
+		t.Fatal("expected one qualifying root session")
+	}
+	check := func(toggle Value, guards uint32, entries int64, streak int32) {
+		t.Helper()
+		f.fuel.Store(jitFuel)
+		before := overflows()
+		fuel := jitStats.exits[jitExitFuel].Load()
+		entry := jitStats.exits[jitExitEntry].Load()
+		steps := jitStats.exits[jitExitOp].Load()
+		args := []Value{fn, IntValue(2147483647), toggle}
+		if v, err := r.callValue(root, Undefined(), args); err != nil || v != IntValue(2147483648) {
+			t.Fatalf("root: %v, %v", v, err)
+		}
+		gotGuards := overflows() - before
+		gotFuel := jitStats.exits[jitExitFuel].Load() - fuel
+		gotEntries := jitStats.exits[jitExitEntry].Load() - entry
+		gotSteps := jitStats.exits[jitExitOp].Load() - steps
+		if gotGuards != guards || gotFuel != 0 || gotEntries != entries || gotSteps != 1 {
+			t.Fatalf("guards %d, fuel exits %d, entry exits %d, steps %d", gotGuards, gotFuel, gotEntries, gotSteps)
+		}
+		if f.fuel.Load() != 0 || c.idle.Load() != streak {
+			t.Fatalf("fuel %d, streak %d, want 0 and %d", f.fuel.Load(), c.idle.Load(), streak)
+		}
+	}
+	check(Undefined(), 1, 0, 2)
+	// Refuse child before its tick. The entry refill lets the second
+	// guard discard another positive budget, with three ticks used.
+	limit := int64(1 << 40)
+	toggle := nativeFn(r, func(Value, []Value) (Value, error) {
+		r.SetMemoryLimit(limit)
+		limit = 0
+		return Undefined(), nil
+	})
+	check(toggle, 2, 1, 3)
+	// Without the limit, child consumes a tick and exhausts the budget.
+	check(nativeFn(r, func(Value, []Value) (Value, error) { return Undefined(), nil }), 2, 1, 0)
 }
 
 // A back edge polls before consuming fuel. If the interrupt clears before

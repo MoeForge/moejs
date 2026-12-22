@@ -122,17 +122,21 @@ func TestJITCtxLayout(t *testing.T) {
 	}
 }
 
-// TestJITOptConv checks the context words the D tier's Conv names
-// (jitOptConv): each lies inside jitCtx with the width opt reads or writes,
+// TestJITOptConv checks the context words used by jitOptConv and the D exit
+// stub: each lies inside jitCtx with the width native code reads or writes,
 // and no two overlap, so a region's store to one cannot clobber another.
 func TestJITOptConv(t *testing.T) {
 	c := jitOptConv()
+	if jitCtxDFuelCut%8 != 0 || unsafe.Sizeof(jitDCtx{}.fuelCut) != 8 {
+		t.Errorf("jitCtx.d.fuelCut at %d must be an aligned 64-bit word", jitCtxDFuelCut)
+	}
 	type word struct {
 		name     string
 		off, len int32
 	}
 	words := []word{
 		{"Fuel", c.Fuel, 8},
+		{"FuelCut", jitCtxDFuelCut, 8},
 		{"Scratch", c.Scratch, 8 * int32(c.ScratchWords)},
 		{"WBFlag", c.WBFlag, 8},
 		{"Pool", c.Pool, 8}, {"PoolIdx", c.PoolIdx, 8}, {"PoolLen", c.PoolLen, 8},

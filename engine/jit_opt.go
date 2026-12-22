@@ -518,7 +518,7 @@ var jitDStubAddr uintptr
 //	rec := ctx.rec; d := rec.code.d; reg := d.regs[rec.pc-1]
 //	i := word >> 48; reg.cnt[i]++; t := reg.tab[i]
 //	if t has bit 62 { reg.budget--; if reg.budget < 0 { *reg.slotp = 0; reg.cut = 1; reg.budget = max } }
-//	if t has bit 63 and ctx.fuel >= 0 { ctx.fuel = 0 }
+//	if t has bit 63 and ctx.fuel > 0 { ctx.d.fuelCut += ctx.fuel; ctx.fuel = 0 }
 //	jump t without bits 62, 63
 func jitBuildDStub() uintptr {
 	if !jitCfg.on || !jitCfg.opt || !jitOptArch {
@@ -551,7 +551,11 @@ func jitBuildDStub() uintptr {
 	a.BranchBit(masm.R6, jitRegionFuel0, false, jump)
 	// An inner back edge or an earlier region may have exhausted the
 	// budget. Keep that evidence until jitRun observes it.
-	a.BranchCmpMemImm(masm.Lt, masm.W64, masm.Mem(masm.Ctx, jitCtxFuel), 0, jump)
+	a.Load(masm.W64, masm.R7, masm.Mem(masm.Ctx, jitCtxFuel))
+	a.BranchCmpImm(masm.Le, masm.W64, masm.R7, 0, jump)
+	a.Load(masm.W64, masm.R5, masm.Mem(masm.Ctx, jitCtxDFuelCut))
+	a.Add(masm.W64, masm.R5, masm.R5, masm.R7)
+	a.Store(masm.W64, masm.Mem(masm.Ctx, jitCtxDFuelCut), masm.R5)
 	a.StoreImm(masm.W64, masm.Mem(masm.Ctx, jitCtxFuel), 0)
 	a.Bind(jump)
 	a.ShlImm(masm.W64, masm.R6, masm.R6, 2)

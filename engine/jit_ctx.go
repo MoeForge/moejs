@@ -95,7 +95,7 @@ type jitCtx struct {
 	// [[Construct]] (jitConstruct) keeps the object alive.
 	newTarget uintptr // 456
 	// --- the baseline's fields end; the D tier's jitDCtx follows ---
-	d jitDCtx // 408: the D tier's words (jit_opt_ctx.go)
+	d jitDCtx // 464: the D tier's words (jit_opt_ctx.go)
 }
 
 // natRefresh stores the interpreter's frame table and stack into the

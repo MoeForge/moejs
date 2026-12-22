@@ -31,8 +31,9 @@ import (
 // long an interrupt or a stop-the-world waits (convention 7).
 const jitFuel = 1 << 16
 
-// setFuel keeps fuel0 - ctx.fuel unchanged when Go refills the budget
-// or the D tier shortens it to sample again sooner.
+// Until exhaustion, ticks used = fuel0 - ctx.fuel - ctx.d.fuelCut.
+// setFuel adjusts fuel0 for Go budget changes. The D exit stub instead
+// adds any fuel it discards to fuelCut, which survives later refills.
 func (s *jitSess) setFuel(ctx *jitCtx, n int64) {
 	if !s.exhausted {
 		s.fuel0 += n - ctx.fuel
@@ -485,7 +486,7 @@ session:
 				r.jitEnd(&s)
 				if jitCfg.threshold != 0 && !s.exhausted && ctx.fuel >= 0 && !c.inRun.Load() &&
 					(c.idleFuel != 0 || s.steps != 0 || c.idle.Load() != 0) {
-					c.noteRun(&s, ctx.fuel)
+					c.noteRun(&s, ctx.fuel+ctx.d.fuelCut)
 				}
 				return frames[0], nil
 			}
