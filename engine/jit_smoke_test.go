@@ -397,6 +397,7 @@ func TestJITFrequentSteps(t *testing.T) {
 	if !execmem.Available() {
 		t.Skip("no executable memory")
 	}
+	jitFreeze()
 	saved, fast := jitCfg, jitOptFast
 	defer func() { jitCfg, jitOptFast = saved, fast }()
 	jitOptFast = false // measure with the normal fuel even under jit_test.sh
@@ -448,22 +449,30 @@ func TestJITFrequentSteps(t *testing.T) {
 // Interrupted streaks of full steps must not move a function to run.
 func TestJITStepStreak(t *testing.T) {
 	var c jitCode
-	repeat := func() {
-		for range jitIdleRuns - 1 {
-			c.noteRun(&jitSess{fuel0: 100, steps: 8}, 84)
-		}
+	s := jitSess{fuel0: 100, steps: 8}
+	for range jitIdleRuns - 1 {
+		c.noteRun(&s, 76) // exactly three ticks per step
 	}
-	repeat()
-	c.noteRun(&jitSess{fuel0: 100, steps: 1}, 84) // mostly native work
-	repeat()
-	c.noteRun(&jitSess{fuel0: 100, steps: 80, busy: true, exhausted: true}, jitFuel-1)
-	repeat()
-	if c.inRun.Load() {
-		t.Fatal("moved to run without a full streak")
+	if got := c.idle.Load(); got != jitIdleRuns-1 {
+		t.Fatalf("at boundary: streak %d", got)
 	}
-	c.noteRun(&jitSess{fuel0: 100, steps: 8}, 84)
-	if !c.inRun.Load() {
-		t.Fatal("kept sessions after a full streak")
+	c.noteRun(&s, 75) // one tick too many
+	if got := c.idle.Load(); got != 0 {
+		t.Fatalf("over boundary: streak %d", got)
+	}
+	before := jitStats.stepDemoted.Load()
+	for range jitIdleRuns {
+		c.noteRun(&s, 76)
+	}
+	if !c.inRun.Load() || jitStats.stepDemoted.Load() != before+1 {
+		t.Fatal("expected one demotion")
+	}
+	// A concurrent session may already have passed the inRun check.
+	c.idle.Store(jitIdleRuns - 1)
+	c.noteRun(&s, 76)
+	c.noteRun(&s, 75)
+	if c.idle.Load() != jitIdleRuns-1 || jitStats.stepDemoted.Load() != before+1 {
+		t.Fatal("changed counters after demotion")
 	}
 }
 

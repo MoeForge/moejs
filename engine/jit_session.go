@@ -372,6 +372,12 @@ func (r *Realm) jitRun(frames []Value, c *jitCode, fi, base int, fn *Object, fd 
 	// them (jit_opt.go).
 	var fs *jitFunc
 	defer func() {
+		// Exhaustion breaks the streak in completion order, including
+		// sessions ended by a profiling window, throw or interrupt.
+		// Other non-native returns leave the streak unchanged.
+		if s.exhausted && jitCfg.threshold != 0 {
+			c.updateStreak(false)
+		}
 		if pool != nil {
 			pool.release(ctx.poolIdx, ctx.pool2Idx)
 		}
@@ -465,7 +471,8 @@ session:
 				// caller counted and uncounts.
 				r.callDepth++
 				r.jitEnd(&s)
-				if jitCfg.threshold != 0 {
+				if jitCfg.threshold != 0 && !s.exhausted && !c.inRun.Load() &&
+					(c.idleFuel != 0 || s.steps != 0 || c.idle.Load() != 0) {
 					c.noteRun(&s, ctx.fuel)
 				}
 				return frames[0], nil
@@ -565,9 +572,7 @@ session:
 		)
 		if ctx.exit == jitExitEntry {
 			// A callee's entry refused t's native call: Go makes it, once
-			// the fuel is back and a pending interrupt is seen. (The
-			// callee is compiled code, a call of JavaScript: the session
-			// is busy under D too, jitCode.noteRun.)
+			// the fuel is back and a pending interrupt is seen.
 			pc = t.c.callPC(uint64(ctx.retPC))
 			if ctx.fuel < 0 {
 				// The fuel ran out at the entry (its last guard, which
@@ -576,10 +581,10 @@ session:
 				jitSafepoint()
 				s.exhausted = true
 			} else {
+				s.refused = true
 				s.fuel0 += jitFuel - ctx.fuel
 			}
 			ctx.fuel = jitFuel
-			s.busy = true // the refill (noteRun)
 			apply := bytecode.Op(t.fd.code.Code[pc]) == bytecode.ApplyArguments
 			if apply {
 				// jitApplyArguments counted apply's depth before the call,
@@ -689,8 +694,15 @@ session:
 					continue
 				}
 			case jitExitFuel:
+				// BackEdgeTo checks for interrupts before consuming fuel.
+				// A poll alone cannot break the streak or undo an earlier
+				// exhaustion. Account for the top-up if execution resumes.
+				if ctx.fuel < 0 {
+					s.exhausted = true
+				} else {
+					s.fuel0 += jitFuel - ctx.fuel
+				}
 				ctx.fuel = jitFuel
-				s.busy, s.exhausted = true, true
 				jitSafepoint() // after the barrier flush (above), as every exit's Go code
 				if r.interruptFlag.Load() != 0 {
 					r.jitPublish(frames, &s, &t, pc, true) // the measurement reads the registers there
@@ -715,7 +727,7 @@ session:
 				}
 				r.jitPublishCall(frames, &ctx, &s, &t, pc)
 				if jitCfg.opt && jitCalleeJS(frames[t.f+int(bytecode.DecodeA(t.fd.code.Code[pc]))]) {
-					s.busy = true // Go runs JavaScript for it (jitCode.noteRun)
+					s.calledJS = true // Go runs JavaScript for it (jitCode.noteRun)
 					if t.c.d != nil && ctx.exitPC != 0 {
 						// Right after a region's exit at the Call? (A
 						// callee of demoted code, jit_opt.go.)
@@ -936,7 +948,9 @@ func jitEnvLight(*Realm, *jitSite, jitLightWideIn) (Value, bool) { return Value{
 // call (a return) or at a handler (a throw). done reports that the session
 // ends, with res and err.
 func (r *Realm) jitStepOp(frames []Value, ctx *jitCtx, s *jitSess, t *jitTop, pc int) (addr uintptr, res Value, done bool, err error) {
-	s.steps++
+	if t.k == 0 {
+		s.steps++
+	}
 	st := &r.interp
 	r.jitPublishOp(frames, ctx, s, t, pc)
 	fi, base := s.fi0+t.k, s.base0+t.f-jitRegBase

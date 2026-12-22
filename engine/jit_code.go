@@ -231,6 +231,26 @@ func jitCallsNothing(code *bytecode.Function) bool {
 	return true
 }
 
+// updateStreak reports the transition to run. The terminal count is
+// stable even when sessions in different realms finish concurrently.
+func (c *jitCode) updateStreak(advance bool) bool {
+	for {
+		n := c.idle.Load()
+		if n >= jitIdleRuns || c.inRun.Load() {
+			return false
+		}
+		var next int32
+		if advance {
+			next = n + 1
+		} else if n == 0 {
+			return false
+		}
+		if c.idle.CompareAndSwap(n, next) {
+			return next == jitIdleRuns && c.inRun.CompareAndSwap(false, true)
+		}
+	}
+}
+
 // noteRun measures the work of a returning session in fuel ticks (entries
 // and back edges). With the D tier it starts on the last session's fuel.
 // Making a JavaScript call through Go then keeps a short session busy:
@@ -239,22 +259,16 @@ func jitCallsNothing(code *bytecode.Function) bool {
 // A full interpreter step publishes the frame, runs one instruction and
 // copies the registers back. Even a large function can spend most of its
 // time doing that, e.g. a loop over short iterables or one copying its
-// lexical environment each turn. Count a step per three ticks as frequent:
+// lexical environment each turn. Count only steps in the first frame against
+// ticks across all frames. A step per three ticks is frequent:
 // the loop may call a native callee as well as taking its back edge. Light
 // exits, helper misses and builtin calls alone don't qualify. A long
 // session that exhausted its fuel always gets another chance.
 func (c *jitCode) noteRun(s *jitSess, left int64) {
 	used := s.fuel0 - left
-	idle := c.idleFuel != 0 && !s.busy && used <= jitFuel-c.idleFuel
-	frequent := s.steps != 0 && !s.exhausted && used <= 3*s.steps
-	if !idle && !frequent {
-		if c.idle.Load() != 0 {
-			c.idle.Store(0)
-		}
-		return
-	}
-	if c.idle.Add(1) == jitIdleRuns {
-		c.inRun.Store(true)
+	idle := c.idleFuel != 0 && !s.refused && !s.calledJS && used <= jitFuel-c.idleFuel
+	frequent := s.steps != 0 && !s.calledJS && used <= 3*s.steps
+	if c.updateStreak(idle || frequent) {
 		if !idle {
 			jitStats.stepDemoted.Add(1)
 		} else if c.short {
