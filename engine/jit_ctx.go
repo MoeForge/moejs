@@ -45,7 +45,7 @@ type jitCtx struct {
 	poolLen uint64               // 160: objects in the pool
 	memLim  uint64               // 168: nonzero while the realm has a memory limit (the pool is then off)
 	exitPC  uint64               // 176: the D tier's exit word (internal/jit/opt Conv.ExitPC)
-	scratch [8]uint64            // 184: raw words for the D tier (Conv.Scratch)
+	scratch [8]uint64            // 184: baseline scratch (jcNew saves the constructor entry in word 0)
 	stats   [jitStatSlots]uint64 // 248: counters native code bumps (MOEJS_JIT_STATS)
 	intr    uintptr              // 280: &r.interruptFlag (an int32: nonzero while an interrupt or a measurement is pending)
 	callW   uint64               // 288: a native call's instruction word, for the callee's entry (opt CallConv.CallWord)
