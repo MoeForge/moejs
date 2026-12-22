@@ -492,10 +492,9 @@ func newSharedRealm() *Realm {
 	return r
 }
 
-// freezeIntrinsics deep-freezes every object reachable from the intrinsics
-// and marks it shared, then prepares their shapes for lock-free reads. The
-// walk stops at the objects already shared: a late group (buildLateGroup)
-// freezes only what it created.
+// freezeIntrinsics deep-freezes the intrinsic graph before marking the
+// objects and their shapes shared. The walk stops at shared objects so a
+// late group (buildLateGroup) freezes only what it created.
 func (r *Realm) freezeIntrinsics() {
 	seen := make(map[*Object]bool, 128)
 	var visit func(o *Object)
@@ -520,15 +519,22 @@ func (r *Realm) freezeIntrinsics() {
 				prepareSharedString(c.value.AsString())
 			}
 		}
-		r.shareObject(o)
+		r.freezeIntrinsic(o)
 	}
 	r.visitIntrinsicRoots(visit)
-	// The global object stays per realm; only its shape and slot values are
-	// shared, and every value must already be shared.
+	// Some builtins, such as Reflect, are reachable only through the global
+	// object. Visit their values but leave the global itself per realm.
 	for _, k := range r.Global.OwnPropertyKeys() {
 		if c, _ := r.Global.getOwnCell(k); c.value.IsObject() && c.value.AsObject() != r.Global {
 			visit(c.value.AsObject())
 		}
+	}
+	// Freeze replays property transitions from the root. Since prepareShared
+	// marks the whole chain shared, wait until every object using the same
+	// root has finished replaying its transitions.
+	for o := range seen {
+		o.flags |= flagShared | flagIsPrototype
+		o.shape.prepareShared()
 	}
 	r.Global.shape.prepareShared()
 }
@@ -553,9 +559,8 @@ func (r *Realm) visitIntrinsicRoots(visit func(*Object)) {
 	r.visitExtIntrinsics(visit)
 }
 
-// shareObject freezes o (Object.freeze semantics), detaches it from the
-// template realm and marks it shared.
-func (r *Realm) shareObject(o *Object) {
+// freezeIntrinsic freezes o and detaches it from the builder realm.
+func (r *Realm) freezeIntrinsic(o *Object) {
 	o.Freeze(r)
 	if fd := o.FunctionData(); fd != nil {
 		fd.realm = nil
@@ -566,8 +571,6 @@ func (r *Realm) shareObject(o *Object) {
 	if s, ok := extDataOk(o, kindString); ok {
 		prepareSharedString(s)
 	}
-	o.flags |= flagShared | flagIsPrototype
-	o.shape.prepareShared()
 }
 
 // prepareSharedString flattens and hashes a string so later reads never write.

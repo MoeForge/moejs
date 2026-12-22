@@ -27,40 +27,7 @@ func TestSharedRealmsShareFrozenIntrinsics(t *testing.T) {
 	assert.Same(t, r1.Global.Shape(), r2.Global.Shape(), "global shape comes from the template")
 	assert.True(t, r1.Global.Shape().IsShared())
 
-	// Everything reachable from the intrinsics is frozen and shared.
-	seen := map[*Object]bool{}
-	var walk func(o *Object)
-	walk = func(o *Object) {
-		if o == nil || seen[o] {
-			return
-		}
-		seen[o] = true
-		assert.True(t, o.IsShared(), o.debugString())
-		assert.True(t, o.IsFrozen(), o.debugString())
-		assert.False(t, o.IsExtensible())
-		assert.True(t, o.Shape().IsShared())
-		if fd := o.FunctionData(); fd != nil {
-			assert.Nil(t, fd.Realm(), "shared natives carry no realm")
-		}
-		for _, k := range o.OwnPropertyKeys() {
-			d, _ := o.GetOwnProperty(k)
-			assert.False(t, d.Configurable(), "%s.%s", o.debugString(), k.GoString())
-			if d.IsAccessorDescriptor() {
-				walk(d.GetterObject())
-				walk(d.SetterObject())
-				continue
-			}
-			assert.False(t, d.Writable(), "%s.%s", o.debugString(), k.GoString())
-			if d.Value.IsObject() {
-				walk(d.Value.AsObject())
-			}
-		}
-		walk(o.Proto())
-	}
-	for _, o := range []*Object{r1.ObjectPrototype, r1.FunctionPrototype, r1.ArrayPrototype, r1.ObjectCtor, r1.Math, r1.JSON, r1.ErrorConstructorFor(KindURIError)} {
-		walk(o)
-	}
-	assert.Greater(t, len(seen), 12)
+	checkFrozenIntrinsics(t, r1)
 	assert.False(t, r1.Global.IsShared(), "the global object is per realm")
 	assert.True(t, r1.Global.IsExtensible())
 
@@ -94,6 +61,77 @@ func TestSharedRealmsShareFrozenIntrinsics(t *testing.T) {
 	r3.Global.DefineOwnDataFast(r3, key(r3, "utils"), IntValue(3), attrHidden)
 	assert.NotSame(t, r1.Global.Shape(), r3.Global.Shape())
 	assert.True(t, r3.Global.Shape().IsShared())
+}
+
+// checkFrozenIntrinsics checks the intrinsic graph and the builtin globals
+// already defined in r, without bringing any pending groups into the realm.
+func checkFrozenIntrinsics(t *testing.T, r *Realm) {
+	t.Helper()
+	seen := map[*Object]bool{}
+	var walk func(o *Object)
+	walk = func(o *Object) {
+		if o == nil || seen[o] {
+			return
+		}
+		seen[o] = true
+		assert.True(t, o.IsShared(), o.debugString())
+		assert.True(t, o.IsPrototypeObject(), o.debugString())
+		assert.True(t, o.IsFrozen(), o.debugString())
+		assert.False(t, o.IsExtensible())
+		for s := o.Shape(); s != nil; s = s.parent {
+			assert.True(t, s.IsShared(), o.debugString())
+			assert.Len(t, s.props, s.Count())
+		}
+		if x := o.extData(); x != nil {
+			assert.Nil(t, x.root, "shared prototypes never hold a realm's local root")
+		}
+		if fd := o.FunctionData(); fd != nil {
+			assert.Nil(t, fd.Realm(), "shared natives carry no realm")
+		}
+		for _, k := range o.OwnPropertyKeys() {
+			d, ok := o.GetOwnProperty(k)
+			require.True(t, ok, "%s.%s", o.debugString(), k.GoString())
+			assert.False(t, d.Configurable(), "%s.%s", o.debugString(), k.GoString())
+			if d.IsAccessorDescriptor() {
+				walk(d.GetterObject())
+				walk(d.SetterObject())
+				continue
+			}
+			assert.False(t, d.Writable(), "%s.%s", o.debugString(), k.GoString())
+			if d.Value.IsObject() {
+				walk(d.Value.AsObject())
+			}
+		}
+		walk(o.Proto())
+	}
+	r.visitIntrinsicRoots(walk)
+	for _, k := range r.Global.appendNamedKeys(nil, true) {
+		v, ok := r.Global.GetOwnDataValue(k)
+		require.True(t, ok, k.GoString())
+		if v.IsObject() && v.AsObject() != r.Global {
+			walk(v.AsObject())
+		}
+	}
+}
+
+func TestLocalizeSharedBuilderRoot(t *testing.T) {
+	b := &Realm{buildingShared: true}
+	for _, proto := range []*Object{nil, new(Object), newShared().ObjectPrototype} {
+		root := b.newLocalRoot(proto)
+		s := root.addProperty(b, StringKey(AtomName), attrHidden)
+		s.prepareShared()
+		local := b.localize(root)
+		require.False(t, local.IsShared())
+		assert.Same(t, proto, local.proto)
+		assert.Same(t, local, b.localize(root))
+
+		// A realm-local symbol always makes publish refuse the transition.
+		child := s.addProperty(b, SymbolKey(NewSymbol(nil)), attrDefault)
+		assert.False(t, child.IsShared())
+		assert.Same(t, local, child.root())
+		assert.Equal(t, s.Props(), child.parent.Props())
+		assert.Same(t, child.parent, b.localize(s))
+	}
 }
 
 // TestSharedTransitionCacheBounds checks that concurrent realms extending
