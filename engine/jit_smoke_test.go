@@ -299,7 +299,7 @@ func TestJITIdleSessions(t *testing.T) {
 	saved, fast := jitCfg, jitOptFast
 	defer func() { jitCfg, jitOptFast = saved, fast }()
 	const heavy = "{s+=o.x*i+o.y;o.x=s&7}" // 3x the light body's instructions (js/sa/h<a>.js)
-	// The rule holds with the D tier on too (jitIdleLeftD: its sessions
+	// The rule holds with the D tier on too (jitCode.noteRun: its sessions
 	// start on the fuel the template's last one left), on its own fuel:
 	// the test mode's 64 (jitOptFast) runs out every few sessions, at the
 	// entry or at a back edge depending on its phase, and a back edge's
@@ -355,6 +355,83 @@ var r=0, o={x:1,y:2}; for (var k=0;k<200;k++) r+=g(%d,o); r`, c.body, c.a)
 				t.Errorf("D %v, %s, g(%d): closure kind %v, want the plain kind %v", d, c.body, c.a, fd.kind, c.idle)
 			}
 		}
+	}
+}
+
+// TestJITFrequentSteps exercises noteRun with full steps on every trip
+// (copying a captured binding, catching a throw) and with just the setup
+// and end of a fast array iteration. Only Go's calls change course.
+func TestJITFrequentSteps(t *testing.T) {
+	if !execmem.Available() {
+		t.Skip("no executable memory")
+	}
+	saved, fast := jitCfg, jitOptFast
+	defer func() { jitCfg, jitOptFast = saved, fast }()
+	jitOptFast = false // measure with the normal fuel even under jit_test.sh
+	const src = `function capture() {
+		let n = 0;
+		for (let i = 0; i < 12; i++) { const f = () => i; n += f(); }
+		return n;
+	}
+	function caught() {
+		let n = 0;
+		for (let i = 0; i < 12; i++) { try { throw i; } catch (e) { n += e; } }
+		return n;
+	}
+	function sum(a) { let n = 0; for (const x of a) n += x; return n; }
+	var a = [0,1,2,3,4,5,6,7,8,9,10,11], total = 0;
+	for (var k = 0; k < 100; k++) total += capture() + caught() + sum(a);
+	total`
+	for _, d := range []bool{false, true} {
+		if d && !(saved.opt && jitOptArch) {
+			continue
+		}
+		for _, threshold := range []uint32{64, 0} {
+			jitCfg.on, jitCfg.opt, jitCfg.threshold = true, d, threshold
+			r := NewRealm()
+			v, err := jitRunSource(t, r, src)
+			if err != nil || v.String() != "19800" {
+				t.Fatalf("D %v, threshold %d: got %v, %v", d, threshold, v, err)
+			}
+			for _, name := range []string{"capture", "caught", "sum"} {
+				g, err := r.Global.GetProp(r, InternKey(name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				fd := g.AsObject().funcData()
+				c := jitFuncOf(fd.meta).code.Load()
+				if c == nil || atomic.LoadUint64(&jitSlotOf(fd.meta).bits) == 0 {
+					t.Fatalf("%s: missing native call entry", name)
+				}
+				want := name != "sum" && threshold != 0
+				if c.inRun.Load() != want || (fd.kind == FuncBytecode) != want {
+					t.Errorf("D %v, threshold %d, %s: inRun %v, plain kind %v, want %v",
+						d, threshold, name, c.inRun.Load(), fd.kind == FuncBytecode, want)
+				}
+			}
+		}
+	}
+}
+
+// Interrupted streaks of full steps must not move a function to run.
+func TestJITStepStreak(t *testing.T) {
+	var c jitCode
+	repeat := func() {
+		for range jitIdleRuns - 1 {
+			c.noteRun(&jitSess{fuel0: 100, steps: 8}, 84)
+		}
+	}
+	repeat()
+	c.noteRun(&jitSess{fuel0: 100, steps: 1}, 84) // mostly native work
+	repeat()
+	c.noteRun(&jitSess{fuel0: 100, steps: 80, busy: true, exhausted: true}, jitFuel-1)
+	repeat()
+	if c.inRun.Load() {
+		t.Fatal("moved to run without a full streak")
+	}
+	c.noteRun(&jitSess{fuel0: 100, steps: 8}, 84)
+	if !c.inRun.Load() {
+		t.Fatal("kept sessions after a full streak")
 	}
 }
 

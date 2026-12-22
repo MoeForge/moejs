@@ -168,6 +168,7 @@ var jitStats struct {
 	wbFlushes, wbWords                    atomic.Int64      // barrier log flushes and the words they applied (jitWBFlush)
 	denseDemoted                          atomic.Int64      // call-dense code demoted to run (jitDenseNote)
 	idleShort, idleLoop                   atomic.Int64      // small code demoted for idle sessions (noteRun): short, with a loop
+	stepDemoted                           atomic.Int64      // frequent interpreter steps (noteRun)
 	reasons                               sync.Map          // string -> *atomic.Int64: why functions were not compiled
 }
 
@@ -318,6 +319,9 @@ func jitWriteStats(w io.Writer) {
 	jitWriteBuiltinStats(w)
 	if n, m := jitStats.idleShort.Load(), jitStats.idleLoop.Load(); n+m != 0 {
 		fmt.Fprintf(w, "moejs-jit: idle code demoted: short %d, with a loop %d\n", n, m)
+	}
+	if n := jitStats.stepDemoted.Load(); n != 0 {
+		fmt.Fprintf(w, "moejs-jit: frequent interpreter steps demoted %d\n", n)
 	}
 	for _, e := range []struct {
 		what string

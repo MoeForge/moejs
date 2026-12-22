@@ -192,7 +192,7 @@ func jitOptOptions() opt.Options {
 // session records it, jitProfFrame), or a region of its code is live
 // (only a session enters it: a loop that was hot enough for one is not
 // idle code, whatever its last sessions did). Small code whose sessions
-// run idle gets to run as without the D tier otherwise (jitIdleLeftD);
+// run idle gets to run as without the D tier otherwise (jitCode.noteRun);
 // inRun is never cleared, so a later hot phase of a loop of it runs in
 // run for Go's calls, where the D tier does not sample it (native callers
 // keep B1's code and D's regions).

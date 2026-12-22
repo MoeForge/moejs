@@ -38,13 +38,12 @@ type jitCode struct {
 	// inRun is set when Go's calls of the code run it in run rather than
 	// in a session, which would cost more than the native code saves
 	// (jitEnterFrame): from the start for tiny code (jitTiny), and for
-	// small code once jitIdleRuns of its sessions in a row ran idle
-	// (noteRun). Native callers still call it natively.
+	// code whose sessions repeatedly run idle or take too many full
+	// interpreter steps (noteRun). Native callers still call it natively.
 	inRun atomic.Bool
-	// idle counts the sessions in a row of small code that ran idle
-	// (noteRun): with at least idleFuel fuel left (jitIdleFuel; 0 for
-	// code that is not small). short marks small code without a loop
-	// (jitShort).
+	// idle counts consecutive sessions that favor run (noteRun).
+	// idleFuel is the least fuel an idle session leaves (jitIdleFuel).
+	// short marks small code without a loop (jitShort).
 	idle     atomic.Int32
 	idleFuel int64
 	short    bool
@@ -155,8 +154,8 @@ func jitShort(code *bytecode.Function) bool {
 	return true
 }
 
-// jitIdleRuns is how many sessions in a row of small code may run idle
-// (jitIdleFuel) before Go's calls of it run it in run.
+// jitIdleRuns is how many sessions in a row must favor run (noteRun)
+// before Go's calls of the code run it there.
 const jitIdleRuns = 32
 
 // jitIdleFuel is the least fuel an idle session of code leaves, which
@@ -232,14 +231,23 @@ func jitCallsNothing(code *bytecode.Function) bool {
 	return true
 }
 
-// noteRun notes how a session of small code went when it returned: idle
-// when it left at least c.idleFuel fuel (jitIdleFuel). A session whose
-// fuel Go refilled (a fuel exit, a refused entry: jitSess.busy) passes 0:
-// a loop longer than the fuel that ends a few ticks after a fuel exit left
-// as much as an idle one. Shared code: the counter is written only while
-// it moves.
-func (c *jitCode) noteRun(fuel int64) {
-	if fuel < c.idleFuel {
+// noteRun measures the work of a returning session in fuel ticks (entries
+// and back edges). With the D tier it starts on the last session's fuel.
+// Making a JavaScript call through Go then keeps a short session busy:
+// moving its callers to run can take a whole call tree out of native code.
+//
+// A full interpreter step publishes the frame, runs one instruction and
+// copies the registers back. Even a large function can spend most of its
+// time doing that, e.g. a loop over short iterables or one copying its
+// lexical environment each turn. Count a step per three ticks as frequent:
+// the loop may call a native callee as well as taking its back edge. Light
+// exits, helper misses and builtin calls alone don't qualify. A long
+// session that exhausted its fuel always gets another chance.
+func (c *jitCode) noteRun(s *jitSess, left int64) {
+	used := s.fuel0 - left
+	idle := c.idleFuel != 0 && !s.busy && used <= jitFuel-c.idleFuel
+	frequent := s.steps != 0 && !s.exhausted && used <= 3*s.steps
+	if !idle && !frequent {
 		if c.idle.Load() != 0 {
 			c.idle.Store(0)
 		}
@@ -247,28 +255,14 @@ func (c *jitCode) noteRun(fuel int64) {
 	}
 	if c.idle.Add(1) == jitIdleRuns {
 		c.inRun.Store(true)
-		if c.short {
+		if !idle {
+			jitStats.stepDemoted.Add(1)
+		} else if c.short {
 			jitStats.idleShort.Add(1)
 		} else {
 			jitStats.idleLoop.Add(1)
 		}
 	}
-}
-
-// jitIdleLeftD is the fuel noteRun reads, with the D tier on, for a
-// session s of small code that returned with left fuel and was not busy
-// (s.busy: Go refilled its fuel, or made a call of JavaScript for it;
-// noteRun reads 0 then). A D session starts on the fuel the template's
-// last one left (s.dFuel0), so the measure is the fuel the session used:
-// dFuel0 - left. The call exit of a function that is not a builtin makes
-// a D session busy (jitCalleeJS), as does a native call whose callee's
-// entry refused (which the small fuel D leaves after a region's exit
-// makes frequent; it refills the fuel): in run, Go's calls of it would
-// run its callees in run too (Richards' TCB.run and its tasks' run
-// methods moved so: b1d +3.7 % instructions). Without the D tier the
-// session keeps the baseline's measure, the fuel left.
-func jitIdleLeftD(s *jitSess, left int64) int64 {
-	return jitFuel - (s.dFuel0 - left)
 }
 
 // jitCalleeJS reports whether v, the callee of a call Go makes for a

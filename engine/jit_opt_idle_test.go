@@ -11,7 +11,7 @@ import (
 
 // TestJITIdleUnderD: with the D tier, small code whose sessions run idle
 // moves to run for Go's calls as without it, measured by the fuel the
-// session used (jitIdleLeftD; a D session starts on the fuel the
+// session used (jitCode.noteRun; a D session starts on the fuel the
 // template's last one left): a loop function that never got hot
 // (cold) and short code without calls (sh). A loop function with a live
 // region keeps its sessions however idle they run (hot,

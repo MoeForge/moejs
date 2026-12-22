@@ -1440,13 +1440,13 @@ type jitSess struct {
 	fi0, base0, sp0 int
 	rec0            int // index in the frame array of the first frame's record
 	hi              int // the interpreter's stack up to which the publications reached (jitEnd)
-	// busy is set when Go refilled the session's fuel (a fuel exit, a
-	// refused entry) and, with the D tier, when Go ran JavaScript for it
-	// (jitIdleLeftD): the fuel left at the return then says nothing of
-	// the work the session did, which noteRun reads (jitCode.noteRun).
-	busy bool
-	// dFuel0 is the fuel a D session started on (jitIdleLeftD).
-	dFuel0 int64
+	// The session's work, for jitCode.noteRun. fuel0 is the fuel the
+	// session started on plus any top-ups at refused entries. Once the
+	// fuel ran out the session no longer counts towards moving to run.
+	busy      bool // a refill, or Go ran JavaScript with the D tier on
+	exhausted bool // a fuel exit or an entry refused for fuel
+	fuel0     int64
+	steps     int64 // full interpreter steps (jitStepOp)
 }
 
 // jitEnd clears, once the session ends, the part of the interpreter's
