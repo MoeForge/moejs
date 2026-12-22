@@ -518,7 +518,7 @@ var jitDStubAddr uintptr
 //	rec := ctx.rec; d := rec.code.d; reg := d.regs[rec.pc-1]
 //	i := word >> 48; reg.cnt[i]++; t := reg.tab[i]
 //	if t has bit 62 { reg.budget--; if reg.budget < 0 { *reg.slotp = 0; reg.cut = 1; reg.budget = max } }
-//	if t has bit 63 { ctx.fuel = 0 }
+//	if t has bit 63 and ctx.fuel >= 0 { ctx.fuel = 0 }
 //	jump t without bits 62, 63
 func jitBuildDStub() uintptr {
 	if !jitCfg.on || !jitCfg.opt || !jitOptArch {
@@ -549,6 +549,9 @@ func jitBuildDStub() uintptr {
 	a.BranchAddMemImm(masm.W64, masm.Signed, masm.Mem(masm.R3, jitRegionBudget), -1, kill)
 	a.Bind(charged)
 	a.BranchBit(masm.R6, jitRegionFuel0, false, jump)
+	// An inner back edge or an earlier region may have exhausted the
+	// budget. Keep that evidence until jitRun observes it.
+	a.BranchCmpMemImm(masm.Lt, masm.W64, masm.Mem(masm.Ctx, jitCtxFuel), 0, jump)
 	a.StoreImm(masm.W64, masm.Mem(masm.Ctx, jitCtxFuel), 0)
 	a.Bind(jump)
 	a.ShlImm(masm.W64, masm.R6, masm.R6, 2)
@@ -601,7 +604,7 @@ func (r *Realm) jitOptFuel(frames []Value, ctx *jitCtx, s *jitSess, t *jitTop, s
 		// Loop-free code: its only fuel site is the session's entry,
 		// whose exit samples the function (jitOptFunc).
 		if jitOptFast {
-			ctx.fuel = jitOptFuel0()
+			s.setFuel(ctx, jitOptFuel0())
 		}
 		jitOptFunc(t.fd, jitFuncOf(t.fd.meta), t.c)
 		return addr, Value{}, false, nil
@@ -610,7 +613,7 @@ func (r *Realm) jitOptFuel(frames []Value, ctx *jitCtx, s *jitSess, t *jitTop, s
 		return addr, Value{}, false, nil
 	}
 	if jitOptFast {
-		ctx.fuel = jitOptFuel0()
+		s.setFuel(ctx, jitOptFuel0())
 	}
 	hi := d.header(h)
 	if hi < 0 {
@@ -633,7 +636,7 @@ func (r *Realm) jitOptFuel(frames []Value, ctx *jitCtx, s *jitSess, t *jitTop, s
 	// soon, to enter it at its header's back edge.
 	for i := range d.nregs() {
 		if reg := d.regs[i].Load(); reg != nil && !reg.dead.Load() && !reg.whole() && reg.body[site.pc] && reg.hdr != h {
-			ctx.fuel = min(ctx.fuel, jitOptSmallFuel)
+			s.setFuel(ctx, min(ctx.fuel, jitOptSmallFuel))
 			break
 		}
 	}
@@ -710,20 +713,20 @@ func (r *Realm) jitOptFuel(frames []Value, ctx *jitCtx, s *jitSess, t *jitTop, s
 // the Call, or before it in the iteration), and the refusal gave the
 // session jitFuel: the fuel goes back to zero, so that the loop's next
 // back edge enters the region again, not jitFuel back edges later.
-func jitOptCallDone(ctx *jitCtx, t *jitTop, pc int) {
+func jitOptCallDone(ctx *jitCtx, s *jitSess, t *jitTop, pc int) {
 	if t.c.d.fi >= 0 {
 		// Loop-free code, whose region is entered only at the
 		// function's start: nothing to come back to.
 		return
 	}
 	if uintptr(ctx.retPC)-t.c.addr >= uintptr(t.c.block.Len()) {
-		ctx.fuel = min(ctx.fuel, jitOptSmallFuel)
+		s.setFuel(ctx, min(ctx.fuel, jitOptSmallFuel))
 		return
 	}
 	d := t.c.d
 	for i := range d.nregs() {
 		if reg := d.regs[i].Load(); reg != nil && !reg.dead.Load() && reg.body[pc] {
-			ctx.fuel = 0
+			s.setFuel(ctx, 0)
 			return
 		}
 	}

@@ -10,7 +10,9 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -433,6 +435,35 @@ func TestJITLoopLimitMax(t *testing.T) {
 		if r.jitCodeFor(fd) != nil || f.limit.Load() != math.MaxUint32 || f.hot.Load() != uint32(i+1) {
 			t.Fatalf("call %d: limit %d, hot %d", i+1, f.limit.Load(), f.hot.Load())
 		}
+	}
+	if !execmem.Available() {
+		return
+	}
+	// Stop one call short, then race through the saturated limit.
+	// jitCodeFor only reads the closure and shares the template's atomics.
+	f.hot.Store(math.MaxUint32 - 2)
+	before := jitStats.compiled.Load()
+	if r.jitCodeFor(fd) != nil || f.hot.Load() != math.MaxUint32-1 {
+		t.Fatal("compiled before the saturated limit")
+	}
+	var results [8]*jitCode
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range results {
+		wg.Go(func() {
+			<-start
+			results[i] = r.jitCodeFor(fd)
+		})
+	}
+	close(start)
+	wg.Wait()
+	c := f.code.Load()
+	if c == nil || jitStats.compiled.Load() != before+1 || f.limit.Load() != math.MaxUint32 {
+		t.Fatalf("code %p, compilations %d, limit %d", c, jitStats.compiled.Load()-before, f.limit.Load())
+	}
+	// Calls that wrapped while compilation was pending may return nil.
+	if !slices.Contains(results[:], c) || r.jitCodeFor(fd) != c {
+		t.Fatal("missing compiled code at the saturated limit")
 	}
 }
 

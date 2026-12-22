@@ -1441,7 +1441,7 @@ type jitSess struct {
 	rec0            int // index in the frame array of the first frame's record
 	hi              int // the interpreter's stack up to which the publications reached (jitEnd)
 	// The session's work, for jitCode.noteRun. fuel0 is the fuel the
-	// session started on plus any top-ups before exhaustion. Once the
+	// session started on plus net budget changes before exhaustion. Once the
 	// fuel ran out the session no longer counts towards moving to run.
 	refused   bool // an entry refused before its fuel check
 	calledJS  bool // a JavaScript call through jitExitCall with D on

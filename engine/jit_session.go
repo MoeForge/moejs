@@ -31,6 +31,15 @@ import (
 // long an interrupt or a stop-the-world waits (convention 7).
 const jitFuel = 1 << 16
 
+// setFuel keeps fuel0 - ctx.fuel unchanged when Go refills the budget
+// or the D tier shortens it to sample again sooner.
+func (s *jitSess) setFuel(ctx *jitCtx, n int64) {
+	if !s.exhausted {
+		s.fuel0 += n - ctx.fuel
+	}
+	ctx.fuel = n
+}
+
 // jitSafepoint is the fuel exit's synchronous safe point. Native
 // code is never an async safe point (no Go function's PC), jitEnter is
 // NOSPLIT|NOFRAME, and the fuel exit's Go code (refill, poll the interrupt
@@ -378,7 +387,7 @@ func (r *Realm) jitRun(frames []Value, c *jitCode, fi, base int, fn *Object, fd 
 		// Exhaustion breaks the streak in completion order, including
 		// sessions ended by a profiling window, throw or interrupt.
 		// Other non-native returns leave the streak unchanged.
-		if s.exhausted && jitCfg.threshold != 0 {
+		if (s.exhausted || ctx.fuel < 0) && jitCfg.threshold != 0 {
 			c.updateStreak(false)
 		}
 		if pool != nil {
@@ -474,7 +483,7 @@ session:
 				// caller counted and uncounts.
 				r.callDepth++
 				r.jitEnd(&s)
-				if jitCfg.threshold != 0 && !s.exhausted && !c.inRun.Load() &&
+				if jitCfg.threshold != 0 && !s.exhausted && ctx.fuel >= 0 && !c.inRun.Load() &&
 					(c.idleFuel != 0 || s.steps != 0 || c.idle.Load() != 0) {
 					c.noteRun(&s, ctx.fuel)
 				}
@@ -585,9 +594,8 @@ session:
 				s.exhausted = true
 			} else {
 				s.refused = true
-				s.fuel0 += jitFuel - ctx.fuel
 			}
-			ctx.fuel = jitFuel
+			s.setFuel(&ctx, jitFuel)
 			apply := bytecode.Op(t.fd.code.Code[pc]) == bytecode.ApplyArguments
 			if apply {
 				// jitApplyArguments counted apply's depth before the call,
@@ -631,7 +639,7 @@ session:
 				if err == nil {
 					addr = t.c.at(pc + 1 + bytecode.Op(w).ExtraWords())
 					if t.c.d != nil {
-						jitOptCallDone(&ctx, &t, pc) // a region's call goes on in the baseline
+						jitOptCallDone(&ctx, &s, &t, pc) // a region's call goes on in the baseline
 					}
 					continue
 				}
@@ -702,10 +710,8 @@ session:
 				// exhaustion. Account for the top-up if execution resumes.
 				if ctx.fuel < 0 {
 					s.exhausted = true
-				} else {
-					s.fuel0 += jitFuel - ctx.fuel
 				}
-				ctx.fuel = jitFuel
+				s.setFuel(&ctx, jitFuel)
 				jitSafepoint() // after the barrier flush (above), as every exit's Go code
 				if r.interruptFlag.Load() != 0 {
 					r.jitPublish(frames, &s, &t, pc, true) // the measurement reads the registers there
