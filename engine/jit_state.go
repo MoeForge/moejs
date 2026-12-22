@@ -503,7 +503,7 @@ var jitEntryPath = []int32{jitFDMeta, jitMetaConsts, -8}
 // template of meta: funcJIT when the JIT is on and may compile the
 // template, so that its calls reach jitCallOther; FuncBytecode otherwise,
 // and once Go's calls of the compiled template run it in run
-// (jitCode.inRun).
+// (jitCode.inRun) unless the D tier still needs sessions.
 // Inlined: with the JIT off at run time a closure costs one load more.
 func jitClosureKind(code *bytecode.Function, meta *funcMeta) FuncKind {
 	if !jitCfg.on {
@@ -534,7 +534,12 @@ func jitClosureKindOn(code *bytecode.Function, meta *funcMeta) FuncKind {
 		f.state.CompareAndSwap(jitFuncCold, jitFuncEligible)
 	}
 	if c := f.code.Load(); c != nil && c.inRun.Load() && jitCfg.threshold != 0 {
-		return FuncBytecode // compiled and run by run when Go calls it: as jitEnterFrame turns the closures
+		if jitCfg.opt {
+			if keep, _ := jitOptSession(c, f); keep {
+				return funcJIT
+			}
+		}
+		return FuncBytecode
 	}
 	return funcJIT
 }

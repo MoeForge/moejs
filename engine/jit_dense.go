@@ -224,7 +224,7 @@ func (r *Realm) jitDenseNote(c *jitCode, fn *Object, pc uint32, native uintptr) 
 		// so the two cannot cross.
 		c.d.mu.Lock()
 		defer c.d.mu.Unlock()
-		if jitOptKeepSession(c, fn.funcData()) {
+		if keep, _ := jitOptSession(c, jitFuncOf(fn.funcData().meta)); keep {
 			return
 		}
 	}

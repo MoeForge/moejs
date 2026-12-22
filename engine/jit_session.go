@@ -145,23 +145,28 @@ func (r *Realm) jitEnterFrame(fn *Object, fd *FunctionData, this Value, args []V
 		}
 		return r.enterFrame(fn, fd, this, args)
 	}
-	if c.inRun.Load() && jitCfg.threshold != 0 && !(jitCfg.opt && jitOptKeepSession(c, fd)) {
-		// Tiny code, or code whose sessions run idle or keep stepping
-		// through the interpreter, entered from Go runs in run,
-		// which costs less than a session (jitCode.inRun); the test mode
-		// (threshold 0) runs every compiled function natively. The
-		// closure takes the plain kind, so that Go's calls of it take the
-		// interpreter's own paths (callValue's and callAt's frame set up
-		// in line) rather than this one; native calls still call it
-		// natively (jcCalleeEntry).
-		// With the D tier some closures keep their sessions
-		// (jitOptKeepSession), and the stats count the closures of code
-		// with loop headers that move ("loop code in run").
-		if jitCfg.stats && c.d != nil && len(c.d.hdrs) > 0 {
-			jitOptLoopInRun(fd, len(c.d.hdrs))
+	var region bool
+	if c.inRun.Load() && jitCfg.threshold != 0 {
+		var keep bool
+		keep, region = jitOptKeepSession(c, fd)
+		if !keep {
+			// Tiny code, or code whose sessions run idle or keep stepping
+			// through the interpreter, entered from Go runs in run,
+			// which costs less than a session (jitCode.inRun); the test mode
+			// (threshold 0) runs every compiled function natively. The
+			// closure takes the plain kind, so that Go's calls of it take the
+			// interpreter's own paths (callValue's and callAt's frame set up
+			// in line) rather than this one; native calls still call it
+			// natively (jcCalleeEntry).
+			// With the D tier some closures keep their sessions
+			// (jitOptKeepSession), and the stats count the closures of code
+			// with loop headers that move ("loop code in run").
+			if jitCfg.stats && c.d != nil && len(c.d.hdrs) > 0 {
+				jitOptLoopInRun(fd, len(c.d.hdrs))
+			}
+			fd.kind = FuncBytecode
+			return r.enterFrame(fn, fd, this, args)
 		}
-		fd.kind = FuncBytecode
-		return r.enterFrame(fn, fd, this, args)
 	}
 	if fd.realm != r || fd.icBase == icUnbound && fd.meta.dyn&dynFlag != 0 {
 		return r.enterFrame(fn, fd, this, args)
@@ -190,7 +195,12 @@ func (r *Realm) jitEnterFrame(fn *Object, fd *FunctionData, this Value, args []V
 	if len(c.calls) > 0 && !c.short {
 		n = max(n, jitFramesC)
 	}
-	switch n = max(n, int(c.frames.Load())); {
+	n = max(n, int(c.frames.Load()))
+	// Count the original region decision only if a session will start.
+	if region && jitCfg.stats && n <= jitFramesX {
+		jitDStats.KeptForRegion.Add(1)
+	}
+	switch {
 	case n <= jitFramesS:
 		return r.jitSessionS(c, fn, fd, this, args)
 	case n <= jitFramesM:

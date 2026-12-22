@@ -196,23 +196,27 @@ func jitOptOptions() opt.Options {
 // inRun is never cleared, so a later hot phase of a loop of it runs in
 // run for Go's calls, where the D tier does not sample it (native callers
 // keep B1's code and D's regions).
-func jitOptKeepSession(c *jitCode, fd *FunctionData) bool {
-	if jitProfWanted(jitFuncOf(fd.meta)) {
-		return true
+func jitOptKeepSession(c *jitCode, fd *FunctionData) (keep, region bool) {
+	if !jitCfg.opt {
+		return false, false
 	}
-	d := c.d
-	if d == nil {
-		return false
+	return jitOptSession(c, jitFuncOf(fd.meta))
+}
+
+// jitOptSession also serves closure creation, which must not count as a
+// call. Report a region only when feedback alone didn't require a session.
+func jitOptSession(c *jitCode, f *jitFunc) (keep, region bool) {
+	if jitProfWanted(f) {
+		return true, false
 	}
-	for i := range d.slot {
-		if atomic.LoadUintptr(&d.slot[i]) != 0 {
-			if jitCfg.stats {
-				jitDStats.KeptForRegion.Add(1)
+	if d := c.d; d != nil {
+		for i := range d.slot {
+			if atomic.LoadUintptr(&d.slot[i]) != 0 {
+				return true, true
 			}
-			return true
 		}
 	}
-	return false
+	return false, false
 }
 
 // jitOptLoopInRun counts a closure of code with n loop headers whose
