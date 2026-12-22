@@ -1357,7 +1357,8 @@ func (r *Realm) rootShapeFor(proto *Object) *Shape {
 // the realm anyway: those of the null prototype, of shared prototypes, of
 // the intrinsics of a mutable realm (made while r.boot is set) and those the
 // shared template and the late groups collect (buildSharedTemplate,
-// addSharedRoots).
+// addSharedRoots). Builders always use rootShapes, so an objectExt.root
+// can never become shared.
 func (r *Realm) localRoot(proto *Object) *Shape {
 	// Reads proto.ext directly to stay inlinable; proto is not nil.
 	if proto.bits&bitHasExt != 0 && (*objectExt)(proto.ext).root != nil {
@@ -1369,7 +1370,9 @@ func (r *Realm) localRoot(proto *Object) *Shape {
 // newLocalRoot is localRoot for a prototype whose root is not in the
 // prototype itself.
 func (r *Realm) newLocalRoot(proto *Object) *Shape {
-	if s, ok := r.rootShapes[proto]; ok {
+	// A builder may have marked its cached root shared. Returning it to
+	// localize would retry the same refused transition on the shared tree.
+	if s, ok := r.rootShapes[proto]; ok && !s.shared {
 		return s
 	}
 	s := newRootShape(proto)

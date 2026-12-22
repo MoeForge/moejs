@@ -369,20 +369,26 @@ export const DV = DataView;
 
 // TestLateGroupsConcurrent has the shared realms of many goroutines use the
 // late globals first, in different orders, in a process that has built none
-// of their groups yet: a child process, so run it with -race. Every realm
-// must see the same, fully built group.
+// of their groups yet. Run each shape budget in a fresh child process so
+// the groups race to initialize even when a transition cannot be published.
 func TestLateGroupsConcurrent(t *testing.T) {
-	if os.Getenv("MOEJS_LATE_CHILD") != "1" {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestLateGroupsConcurrent$", "-test.v", "-test.count=1")
-		cmd.Env = append(os.Environ(), "MOEJS_LATE_CHILD=1")
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "child process failed:\n%s", out)
+	budget := os.Getenv("MOEJS_LATE_CHILD")
+	if budget == "" {
+		for _, budget := range []string{"default", "full", "two-left", "plain-full", "data-full"} {
+			t.Run(budget, func(t *testing.T) {
+				cmd := exec.Command(os.Args[0], "-test.run=^TestLateGroupsConcurrent$", "-test.v", "-test.count=1")
+				cmd.Env = append(os.Environ(), "MOEJS_LATE_CHILD="+budget)
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "child process failed:\n%s", out)
+			})
+		}
 		return
 	}
 	for i := range lateCells {
 		require.Nil(t, lateCells[i].Load(), "a fresh process has built no group")
 	}
 	require.Nil(t, globalInternASCII.lookup("transferToFixedLength"), "nor interned a name only a group defines")
+	setLateGroupBudget(t, budget)
 	uses := []struct{ src, res string }{
 		{"new ArrayBuffer(8).slice(2).byteLength", "6"},
 		{"new DataView(new SharedArrayBuffer(4), 1).byteLength", "3"},
@@ -393,6 +399,10 @@ func TestLateGroupsConcurrent(t *testing.T) {
 		{"structuredClone({a: [1]}).a[0]", "1"},
 		{"new Proxy({}, {get: () => 7}).x", "7"},
 		{"new TextDecoder().decode(new TextEncoder().encode('é'))", "é"},
+		{"new Intl.NumberFormat('en').format(42)", "42"},
+		{"Atomics.load(new Int32Array(new SharedArrayBuffer(4)), 0)", "0"},
+		{"typeof eval", "function"},
+		{"(async () => 1)() instanceof Promise", "true"},
 		{"Object.getOwnPropertyNames(globalThis).length", "?"},
 	}
 	var codes []*bytecode.Function
@@ -447,6 +457,7 @@ func TestLateGroupsConcurrent(t *testing.T) {
 	for g, r := range realms {
 		require.NoError(t, errs[g])
 		got := strings.Split(results[g], " ")
+		require.Len(t, got, len(uses))
 		for j, res := range got {
 			u := uses[(g%len(codes)+j)%len(uses)]
 			if u.res == "?" {
@@ -454,13 +465,109 @@ func TestLateGroupsConcurrent(t *testing.T) {
 			}
 			assert.Equal(t, u.res, res, "goroutine %d: %s", g, u.src)
 		}
-		for _, k := range coldGlobalKeys[firstLateGlobal:] {
-			v, _ := r.Global.GetOwnDataValue(k)
-			w, _ := realms[0].Global.GetOwnDataValue(k)
-			assert.Equal(t, w, v, "one %s per process", k.GoString())
-			assert.NotZero(t, v.AsObject().flags&flagShared)
+		// The script enumerated all globals and ran an async function.
+		// Check before any lookup in the test could install a missing group.
+		require.Zero(t, r.coldGlobals)
+		require.Same(t, sharedIntr.Load(), r.Intrinsics)
+		for i := firstLateGlobal; i < len(coldGlobalKeys); i++ {
+			k := coldGlobalKeys[i]
+			v, ok := r.Global.GetOwnDataValue(k)
+			require.True(t, ok && v.IsObject(), k.GoString())
+			c := lateCells[i].Load()
+			require.NotNil(t, c, k.GoString())
+			assert.Equal(t, c.value, v, "one %s per process", k.GoString())
 		}
 	}
+	r := realms[0]
+	require.NotNil(t, r.async.AsyncFunctionPrototype)
+	require.NotNil(t, r.evalFn)
+	require.NotNil(t, r.intl)
+	require.NotNil(t, r.BigIntPrototype)
+	require.NotNil(t, r.binary)
+	require.NotNil(t, r.binary.text)
+	require.NotNil(t, r.promise)
+	checkFrozenIntrinsics(t, r)
+	checkLateGroupRoots(t, r, budget)
+	assert.Equal(t, "42", runScriptsIn(t, r, `
+		var total = 0;
+		async function* values() { yield await Promise.resolve(19); }
+		(async () => {
+			for await (const n of values()) total += n;
+			for await (const n of [23]) total += n;
+		})();`, "total"))
+	if budget == "full" || budget == "two-left" {
+		assert.Equal(t, maxSharedShapes, sharedShapeCount)
+	}
+}
+
+// setLateGroupBudget fills the chosen cache before the goroutines start.
+// The child process owns the shared tree for the duration of this test.
+func setLateGroupBudget(t *testing.T, budget string) {
+	t.Helper()
+	r := newShared()
+	require.Nil(t, r.async.AsyncFunctionPrototype)
+	switch budget {
+	case "full", "two-left":
+		sharedTransMu.Lock()
+		sharedShapeCount = maxSharedShapes
+		if budget == "two-left" {
+			sharedShapeCount -= 2
+		}
+		sharedTransMu.Unlock()
+		if budget == "two-left" {
+			// Run out in the middle of building the binary and text groups.
+			r.ensureLate(StringKey(AtomTextEncoder))
+			require.Equal(t, maxSharedShapes, sharedShapeCount)
+		}
+	case "plain-full":
+		keys := make([]PropertyKey, maxSharedTransitions)
+		for i := range keys {
+			keys[i] = key(r, "late_probe_"+strconv.Itoa(i))
+		}
+		addCodeKeys(keys)
+		for _, k := range keys {
+			r.plainRoot.addProperty(r, k, attrDefault)
+		}
+		require.Len(t, r.plainRoot.sharedTrans.Load().m, maxSharedTransitions)
+	case "data-full":
+		// The text prototypes start with constructor and then encoding,
+		// a name interned only when the group is installed.
+		s := r.plainRoot.addProperty(r, constructorKey, attrHidden)
+		for i := range maxSharedDataTransitions {
+			s.addProperty(r, key(r, "late_data_"+strconv.Itoa(i)), attrDefault)
+		}
+		require.Equal(t, maxSharedDataTransitions, int(s.sharedTrans.Load().data))
+	}
+}
+
+func checkLateGroupRoots(t *testing.T, r *Realm, budget string) {
+	t.Helper()
+	roots := *sharedRoots.Load()
+	// A local continuation for an existing prototype must neither split
+	// during freezing nor replace the original shared root.
+	assert.Same(t, r.plainRoot, roots[r.ObjectPrototype])
+	txt := r.binary.text
+	root := txt.TextEncoderPrototype.Shape().root()
+	assert.Same(t, root, txt.TextDecoderPrototype.Shape().root())
+	if budget == "default" {
+		assert.Same(t, r.plainRoot, root)
+	} else {
+		assert.NotSame(t, r.plainRoot, root)
+	}
+	// New prototypes contribute their builder roots to the shared tree.
+	b := r.binary
+	for i, proto := range b.typedArrayPrototypes {
+		assert.Same(t, roots[b.TypedArrayPrototype], proto.Shape().root())
+		assert.Same(t, roots[b.TypedArrayCtor], b.typedArrayCtors[i].Shape().root())
+	}
+	// Identical property layouts reuse the entire frozen chain.
+	assert.Same(t, b.typedArrayPrototypes[elemInt8].Shape(), b.typedArrayPrototypes[elemInt16].Shape())
+	assert.Same(t, b.typedArrayCtors[elemInt8].Shape(), b.typedArrayCtors[elemInt16].Shape())
+	a := r.async
+	assert.Same(t, roots[a.AsyncIteratorPrototype], a.AsyncGeneratorPrototype.Shape().root())
+	assert.Same(t, roots[a.AsyncIteratorPrototype], a.AsyncFromSyncIteratorPrototype.Shape().root())
+	assert.Same(t, roots[r.promise.proto], r.promise.root)
+	assert.Same(t, r.promise.root, r.newPromise().Shape())
 }
 
 // TestLazyGlobalsKeepCold checks that a host's lazy globals leave the
