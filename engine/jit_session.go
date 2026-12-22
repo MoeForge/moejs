@@ -227,7 +227,10 @@ func (r *Realm) jitCodeFor(fd *FunctionData) *jitCode {
 	}
 	lim := f.limit.Load()
 	if lim == 0 {
-		lim = jitLimit(fd.code) + 1
+		lim = jitLimit(fd.code)
+		if lim < ^uint32(0) { // zero marks an uncached limit
+			lim++
+		}
 		f.limit.Store(lim)
 	}
 	if f.state.Load() == jitFuncFailed || f.hot.Add(1) < lim {

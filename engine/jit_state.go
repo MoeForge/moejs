@@ -399,7 +399,7 @@ func jitWriteStats(w io.Writer) {
 // template, shared by every realm and every closure of it (convention 3).
 type jitFunc struct {
 	hot         atomic.Uint32 // calls counted while interpreted
-	limit       atomic.Uint32 // the calls after which it is compiled, plus one (0: not computed yet; jitLimit)
+	limit       atomic.Uint32 // jitLimit plus one, saturated (0: not computed yet)
 	state       atomic.Uint32 // jitFunc* states
 	code        atomic.Pointer[jitCode]
 	jitFuncProf // the D tier's feedback (jit_opt_fb.go)
@@ -409,14 +409,16 @@ type jitFunc struct {
 // jump can run long in just a few calls, and run doesn't count trips.
 //
 // Compiling a large function for a short loop can cost more than all its
-// calls. When it has at least one interpreter-only instruction per tiny
-// function's worth of code, wait for the ordinary call threshold. Such
-// code often moves back to run (noteRun), after paying to lower the whole
-// function. Small loops and large bodies with few such sites still get
-// the head start. The walk is once per template (jitFunc.limit).
+// calls. At one interpreter-only instruction per tiny function's worth
+// of code or more, look for a loop that can stay native even if the
+// rest of the function often steps. Count IterNext as a possible step
+// here: its array fast path has a template, but IterInit can sit just
+// outside the loop. Track the last such site to check each backward
+// jump in constant time, even for nested loops.
 func jitLimit(code *bytecode.Function) uint32 {
 	t := jitCfg.threshold
-	loop, steps := false, 0
+	loop, clean := false, false
+	steps, last := 0, -1
 	for pc := 0; pc < len(code.Code); pc += 1 + bytecode.Op(code.Code[pc]).ExtraWords() {
 		op := bytecode.Op(code.Code[pc])
 		if int(op) >= bytecode.OpCount {
@@ -424,12 +426,18 @@ func jitLimit(code *bytecode.Function) uint32 {
 		}
 		if jitTemplates[op] == nil {
 			steps++
+			last = pc
+		} else if op == bytecode.IterNext {
+			last = pc
 		}
 		if jitBackward(code.Code, pc) {
 			loop = true
+			if bytecode.JumpTarget(pc, code.Code[pc]) > last {
+				clean = true
+			}
 		}
 	}
-	if loop && (len(code.Code) <= jitShortWords || steps*jitTinyWords < len(code.Code)) {
+	if loop && (clean || len(code.Code) <= jitShortWords || steps*jitTinyWords < len(code.Code)) {
 		return t >> 6
 	}
 	return t

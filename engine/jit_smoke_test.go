@@ -359,19 +359,30 @@ var r=0, o={x:1,y:2}; for (var k=0;k<200;k++) r+=g(%d,o); r`, c.body, c.a)
 	}
 }
 
-// TestJITLoopLimit checks the loop discount. Only large functions with
-// many instructions without a native template lose it.
+// TestJITLoopLimit checks the size and density cutoffs and the extent
+// of each loop, including its first instruction.
 func TestJITLoopLimit(t *testing.T) {
+	jitFreeze()
 	saved := jitCfg
 	defer func() { jitCfg = saved }()
 	jitCfg.threshold = jitDefaultThreshold
+	const early = jitDefaultThreshold >> 6
+	check := func(code *bytecode.Function, want uint32) {
+		t.Helper()
+		if got := jitLimit(code); got != want {
+			t.Fatalf("%d words: limit %d, want %d", len(code.Code), got, want)
+		}
+	}
 	for _, tc := range []struct {
 		words, steps int
-		early        bool
+		want         uint32
 	}{
-		{jitShortWords, 8, true},
-		{4 * jitTinyWords, 1, true},
-		{4 * jitTinyWords, 4, false},
+		{jitShortWords - 1, 8, early},
+		{jitShortWords, 8, early},
+		{jitShortWords + 1, 8, jitDefaultThreshold},
+		{4 * jitTinyWords, 3, early},
+		{4 * jitTinyWords, 4, jitDefaultThreshold},
+		{4 * jitTinyWords, 5, jitDefaultThreshold},
 	} {
 		code := &bytecode.Function{Code: make([]uint32, tc.words)}
 		for i := range code.Code {
@@ -380,12 +391,47 @@ func TestJITLoopLimit(t *testing.T) {
 		for i := range tc.steps {
 			code.Code[i] = uint32(bytecode.PushEnv)
 		}
-		if got := jitLimit(code); got != jitDefaultThreshold {
-			t.Fatalf("no loop: limit %d", got)
-		}
+		check(code, jitDefaultThreshold)
 		code.Code[tc.words-1] = bytecode.EncodeAsBx(bytecode.Jmp, 0, -int16(tc.words))
-		if got := jitLimit(code); (got == jitDefaultThreshold>>6) != tc.early {
-			t.Errorf("%d words, %d steps: limit %d, want early %v", tc.words, tc.steps, got, tc.early)
+		check(code, tc.want)
+	}
+
+	// A cold prefix followed by a loop over native arithmetic.
+	code := &bytecode.Function{Code: make([]uint32, 4*jitTinyWords)}
+	w := code.Code
+	for i := range w {
+		w[i] = uint32(bytecode.Add)
+	}
+	for i := range 8 {
+		w[i] = uint32(bytecode.PushEnv)
+	}
+	w[8], w[9] = uint32(bytecode.GetProp), bytecode.EncodeAsBx(bytecode.Jmp, 0, -2)
+	check(code, jitDefaultThreshold) // data, not a jump
+	w[9] = 255
+	w[20] = bytecode.EncodeAsBx(bytecode.Jmp, 0, -11)
+	check(code, early) // data, not an unknown opcode
+	w[10] = uint32(bytecode.IterNext)
+	check(code, jitDefaultThreshold)
+	w[30] = bytecode.EncodeAsBx(bytecode.Jmp, 0, -10)
+	check(code, early) // the second loop suffices
+	w[31] = 255
+	check(code, jitDefaultThreshold)
+}
+
+func TestJITLoopLimitMax(t *testing.T) {
+	r := NewRealm()
+	saved := jitCfg
+	defer func() { jitCfg = saved }()
+	jitCfg.on, jitCfg.threshold = true, math.MaxUint32
+	v, err := jitRunSource(t, r, "(function f(x){return x+1})")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd := v.AsObject().funcData()
+	f := jitFuncOf(fd.meta)
+	for i := range 2 {
+		if r.jitCodeFor(fd) != nil || f.limit.Load() != math.MaxUint32 || f.hot.Load() != uint32(i+1) {
+			t.Fatalf("call %d: limit %d, hot %d", i+1, f.limit.Load(), f.hot.Load())
 		}
 	}
 }
