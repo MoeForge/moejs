@@ -16,6 +16,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/MoeForge/moejs/bytecode"
 	"github.com/MoeForge/moejs/compiler"
 	"github.com/MoeForge/moejs/internal/jit/execmem"
 	"github.com/MoeForge/moejs/syntax"
@@ -354,6 +355,37 @@ var r=0, o={x:1,y:2}; for (var k=0;k<200;k++) r+=g(%d,o); r`, c.body, c.a)
 			if got := fd.kind == FuncBytecode; got != c.idle {
 				t.Errorf("D %v, %s, g(%d): closure kind %v, want the plain kind %v", d, c.body, c.a, fd.kind, c.idle)
 			}
+		}
+	}
+}
+
+// TestJITLoopLimit checks the loop discount. Only large functions with
+// many instructions without a native template lose it.
+func TestJITLoopLimit(t *testing.T) {
+	saved := jitCfg
+	defer func() { jitCfg = saved }()
+	jitCfg.threshold = jitDefaultThreshold
+	for _, tc := range []struct {
+		words, steps int
+		early        bool
+	}{
+		{jitShortWords, 8, true},
+		{4 * jitTinyWords, 1, true},
+		{4 * jitTinyWords, 4, false},
+	} {
+		code := &bytecode.Function{Code: make([]uint32, tc.words)}
+		for i := range code.Code {
+			code.Code[i] = uint32(bytecode.LoadUndef)
+		}
+		for i := range tc.steps {
+			code.Code[i] = uint32(bytecode.PushEnv)
+		}
+		if got := jitLimit(code); got != jitDefaultThreshold {
+			t.Fatalf("no loop: limit %d", got)
+		}
+		code.Code[tc.words-1] = bytecode.EncodeAsBx(bytecode.Jmp, 0, -int16(tc.words))
+		if got := jitLimit(code); (got == jitDefaultThreshold>>6) != tc.early {
+			t.Errorf("%d words, %d steps: limit %d, want early %v", tc.words, tc.steps, got, tc.early)
 		}
 	}
 }

@@ -405,20 +405,32 @@ type jitFunc struct {
 	jitFuncProf // the D tier's feedback (jit_opt_fb.go)
 }
 
-// jitLimit returns the calls after which code is compiled: the threshold,
-// or for a function with a loop (a backward jump) a 64th of it: such a
-// function may run long at each of few calls (a scheduler, a benchmark's
-// driver), and the interpreter, which the JIT does not change, cannot
-// count its loop's iterations.
+// jitLimit normally gives loops a head start: a function with a backward
+// jump can run long in just a few calls, and run doesn't count trips.
+//
+// Compiling a large function for a short loop can cost more than all its
+// calls. When it has at least one interpreter-only instruction per tiny
+// function's worth of code, wait for the ordinary call threshold. Such
+// code often moves back to run (noteRun), after paying to lower the whole
+// function. Small loops and large bodies with few such sites still get
+// the head start. The walk is once per template (jitFunc.limit).
 func jitLimit(code *bytecode.Function) uint32 {
 	t := jitCfg.threshold
+	loop, steps := false, 0
 	for pc := 0; pc < len(code.Code); pc += 1 + bytecode.Op(code.Code[pc]).ExtraWords() {
-		if int(bytecode.Op(code.Code[pc])) >= bytecode.OpCount {
+		op := bytecode.Op(code.Code[pc])
+		if int(op) >= bytecode.OpCount {
 			return t // an unknown op: run throws there, and jitEligible refuses the code
 		}
-		if jitBackward(code.Code, pc) {
-			return t >> 6
+		if jitTemplates[op] == nil {
+			steps++
 		}
+		if jitBackward(code.Code, pc) {
+			loop = true
+		}
+	}
+	if loop && (len(code.Code) <= jitShortWords || steps*jitTinyWords < len(code.Code)) {
+		return t >> 6
 	}
 	return t
 }
