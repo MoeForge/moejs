@@ -535,11 +535,11 @@ func (e *env) newRequest(input, init engine.Value) (*request, error) {
 	}
 	if init.IsNullish() {
 		if inputReq != nil && !inputReq.body.null {
-			if inputReq.body.isUsed() || inputReq.body.locked() {
-				return nil, r.TypeError("Cannot construct a Request with a Request object that has already been used.")
+			b, err := e.transferBody(inputReq)
+			if err != nil {
+				return nil, err
 			}
-			// The new request takes the body over.
-			inputReq.body = body{used: true, null: false, hasSrc: true}
+			rq.body = b
 		}
 		return rq, nil
 	}
@@ -573,8 +573,15 @@ func (e *env) newRequest(input, init engine.Value) (*request, error) {
 	if err := enum("credentials", &rq.credentials, "omit", "same-origin", "include"); err != nil {
 		return nil, err
 	}
-	if err := enum("duplex", &rq.duplex, "half"); err != nil {
+	initDuplex, hasInitDuplex, err := strMember("duplex")
+	if err != nil {
 		return nil, err
+	}
+	if hasInitDuplex {
+		if initDuplex != "half" {
+			return nil, r.TypeError("Failed to construct 'Request': The provided value '%s' is not a valid enum value of type RequestDuplex.", initDuplex)
+		}
+		rq.duplex = initDuplex
 	}
 	if s, ok, err := strMember("integrity"); err != nil {
 		return nil, err
@@ -660,6 +667,9 @@ func (e *env) newRequest(input, init engine.Value) (*request, error) {
 	if err != nil {
 		return nil, err
 	}
+	if rq.cache == "only-if-cached" && rq.mode != "same-origin" {
+		return nil, r.TypeError("Request with cache 'only-if-cached' requires mode 'same-origin'.")
+	}
 	if !bv.IsNullish() {
 		if rq.method == "GET" || rq.method == "HEAD" {
 			return nil, r.TypeError("Request with GET/HEAD method cannot have body.")
@@ -668,19 +678,69 @@ func (e *env) newRequest(input, init engine.Value) (*request, error) {
 		if err != nil {
 			return nil, err
 		}
+		if b.stream != nil && !b.hasSrc {
+			if !hasInitDuplex {
+				return nil, r.TypeError("RequestInit: duplex option is required when sending a body.")
+			}
+			if rq.mode == "no-cors" {
+				return nil, r.TypeError("Request with mode 'no-cors' cannot have a ReadableStream body.")
+			}
+			if rq.keepalive {
+				return nil, r.TypeError("Request with keepalive cannot have a ReadableStream body.")
+			}
+		}
 		if b.ctype != "" && !rq.headers.has("content-type") {
 			rq.headers.append("content-type", b.ctype)
 		}
 		rq.body = b
 	} else if inputReq != nil && !inputReq.body.null {
-		if inputReq.body.isUsed() || inputReq.body.locked() {
-			return nil, r.TypeError("Cannot construct a Request with a Request object that has already been used.")
+		if rq.method == "GET" || rq.method == "HEAD" {
+			return nil, r.TypeError("Request with GET/HEAD method cannot have body.")
 		}
-		inputReq.body = body{used: true, hasSrc: true}
+		if rq.mode == "no-cors" && inputReq.body.stream != nil && !inputReq.body.hasSrc {
+			return nil, r.TypeError("Request with mode 'no-cors' cannot have a ReadableStream body.")
+		}
+		b, err := e.transferBody(inputReq)
+		if err != nil {
+			return nil, err
+		}
+		rq.body = b
 	} else if bv.IsNull() {
 		rq.body = body{null: true}
 	}
 	return rq, nil
+}
+
+// transferBody moves inputReq's body ownership to a new Request per the Fetch
+// Request constructor algorithm. When inputReq.body already exposed a
+// ReadableStream, the old stream stays attached to inputReq, becomes locked
+// and disturbed so saved references cannot drain the new Request, and the new
+// Request reads through a fresh internal identity-transform proxy piped from
+// the old stream so terminal states, errors, backpressure, and lock release
+// propagate even without a downstream read().
+func (e *env) transferBody(inputReq *request) (body, error) {
+	if inputReq.body.isUsed() || inputReq.body.locked() {
+		return body{}, e.r.TypeError("Cannot construct a Request with a Request object that has already been used.")
+	}
+	if inputReq.body.stream != nil {
+		old := inputReq.body.stream
+		tr := e.newTransform(nil, transformer{})
+		// Forward downstream cancel directly to the source stream so callers
+		// await cleanup and observe cancel rejections; TransformStream's
+		// finish promise ensures the source cancel runs at most once.
+		tr.ctrl.cancel = func(reason engine.Value) (engine.Value, error) {
+			return e.cancelStream(old, reason)
+		}
+		p, err := e.pipe(old, tr.writable, pipeOptions{})
+		if err != nil {
+			return body{}, err
+		}
+		e.markHandled(p)
+		return body{stream: tr.readable, ctype: inputReq.body.ctype, hasSrc: inputReq.body.hasSrc}, nil
+	}
+	out := inputReq.body
+	inputReq.body = body{used: true, null: false, hasSrc: inputReq.body.hasSrc}
+	return out, nil
 }
 
 // maxMethod is the longest HTTP method a Request takes. The Fetch Standard
