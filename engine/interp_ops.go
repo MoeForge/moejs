@@ -336,9 +336,9 @@ func (r *Realm) setNamedAdd(o *Object, key PropertyKey, v Value, e *ICEntry) boo
 }
 
 // addsTo reports whether setNamedAdd may add to o: an ordinary extensible
-// shape-mode object that is no prototype.
+// shape-mode object that is no prototype or tracked host node.
 func addsTo(o *Object) bool {
-	return o.flags&(flagExtensible|flagDict|flagHasLazy|flagIsPrototype|flagShared) == flagExtensible &&
+	return o.flags&(flagExtensible|flagDict|flagHasLazy|flagIsPrototype|flagShared|flagHostNode) == flagExtensible &&
 		o.class != ClassArray && o.class != ClassString && o.class != ClassTypedArray && o.class != ClassProxy
 }
 
@@ -392,7 +392,7 @@ func protoChainAdds(p *Object, key PropertyKey) bool {
 // with its refusals; the shape %RegExp% shares while its statics are
 // pending has no writable data property.
 func (r *Realm) fillSetIC(e *ICEntry, o *Object, key PropertyKey) {
-	if o.flags&(flagDict|flagShared) != 0 || key.IsIndex() || o.flags&flagHasLazy != 0 && o.lazyPending(key) {
+	if o.flags&(flagDict|flagShared|flagHostNode) != 0 || key.IsIndex() || o.flags&flagHasLazy != 0 && o.lazyPending(key) {
 		return
 	}
 	if key == lengthKey && (o.class == ClassArray || o.class == ClassString) {
@@ -1474,7 +1474,7 @@ func (r *Realm) copyDataProp(target, from *Object, k PropertyKey, excl []Propert
 // [[DefineOwnProperty]] builds a descriptor of the current property and
 // validates the new one against it. Any other takes the general path.
 func (r *Realm) createDataProp(target *Object, k PropertyKey, v Value) error {
-	if target.class == ClassObject && target.flags&(flagExtensible|flagDict|flagHasLazy|flagShared) == flagExtensible && !k.IsIndex() {
+	if target.class == ClassObject && target.flags&(flagExtensible|flagDict|flagHasLazy|flagShared|flagHostNode) == flagExtensible && !k.IsIndex() {
 		slot, attrs, ok := target.shape.Lookup(k)
 		if !ok {
 			target.addNamed(r, k, propCell{value: v, attrs: attrDefault})

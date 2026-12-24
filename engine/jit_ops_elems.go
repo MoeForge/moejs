@@ -282,7 +282,7 @@ func jitSetElem(L *Lower) bool {
 	joIndex(L, r2, b, miss)
 	m.BranchCmpMemImm(masm.Ne, w8, joMem(r0, joObjClass), int64(ClassArray), typed)
 	m.BranchCmpMem(masm.BelowEq, w32, joMem(r0, joElemN), r2, miss)
-	m.BranchTestMemImm(masm.NonZero, w8, joMem(r0, joObjFlags), int64(flagFrozen|flagShared|flagHasLazy), miss)
+	m.BranchTestMemImm(masm.NonZero, w8, joMem(r0, joObjFlags), int64(flagFrozen|flagShared|flagHasLazy|flagHostNode), miss)
 	m.Load(w64, r5, joMem(r0, joElemP))
 	m.ShlImm(w64, r3, r2, 4)
 	m.Add(w64, r5, r5, r3)

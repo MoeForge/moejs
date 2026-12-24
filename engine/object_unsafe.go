@@ -128,7 +128,12 @@ const (
 	kindHostMap payloadKind = kindLast + iota
 	kindHostStrings
 	kindHostLists
+	kindHostMapSnap
+	kindHostSliceSnap
 	kindRawText
+	kindTopRawText
+	kindRawState
+	kindRawChild
 	staticKinds
 	// kindBoxed is the kind of a payload whose type found no kind of its
 	// own, or of a co-allocated kind set apart from its object: the payload
@@ -191,7 +196,12 @@ func enginePayloadTypes() (t [256]unsafe.Pointer) {
 	t[kindHostMap] = typeWord(map[string]any(nil))
 	t[kindHostStrings] = typeWord(map[string]string(nil))
 	t[kindHostLists] = typeWord(map[string][]string(nil))
+	t[kindHostMapSnap] = typeWord((*hostMapSnap)(nil))
+	t[kindHostSliceSnap] = typeWord((*hostSliceSnap)(nil))
 	t[kindRawText] = typeWord(rawText(""))
+	t[kindTopRawText] = typeWord(rawText(""))
+	t[kindRawState] = typeWord((*rawState)(nil))
+	t[kindRawChild] = typeWord((*rawState)(nil))
 	t[kindBoxed] = typeWord((*any)(nil))
 	return t
 }
