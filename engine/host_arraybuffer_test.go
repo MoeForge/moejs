@@ -104,3 +104,49 @@ func TestHostArrayBufferExternalTransferCopiesAndCharges(t *testing.T) {
 		})
 	}
 }
+
+func TestHostArrayBufferTransferViewExternalCopiesAndCharges(t *testing.T) {
+	const size = 1 << 20
+	t.Run("copy", func(t *testing.T) {
+		r := NewRealmWith(RealmOptions{SharedIntrinsics: true})
+		backing := make([]byte, size)
+		backing[16] = 0x5a
+		backing[79] = 0xa5
+		buf, err := r.NewArrayBufferWithOptions(backing, ArrayBufferOptions{ExternallyAccounted: true})
+		require.NoError(t, err)
+		require.NoError(t, r.Global.SetProp(r, r.KeyFromGoString("host"), ObjectValue(buf)))
+		base := r.MeasureLive(nil)
+		require.Less(t, base, int64(size/2))
+
+		view, err := runScriptValue(t, r, "new Uint8Array(host, 16, 64)")
+		require.NoError(t, err)
+		nb, offset, length, err := r.TransferView(view)
+		require.NoError(t, err)
+		require.True(t, buf.IsDetachedBuffer())
+		require.Equal(t, 16, offset)
+		require.Equal(t, 64, length)
+		got, ok := nb.BufferData()
+		require.True(t, ok)
+		require.Len(t, got, size)
+		require.Equal(t, byte(0x5a), got[16])
+		require.Equal(t, byte(0xa5), got[79])
+		require.NotSame(t, &backing[0], &got[0], "TransferView must copy externally-accounted buffer")
+		require.NoError(t, r.Global.SetProp(r, r.KeyFromGoString("moved"), ObjectValue(nb)))
+		require.GreaterOrEqual(t, r.MeasureLive(nil)-base, int64(size), "TransferView copy must be charged to MeasureLive")
+	})
+
+	t.Run("memlimit", func(t *testing.T) {
+		r := NewRealmWith(RealmOptions{SharedIntrinsics: true, MemoryLimit: 256 << 10})
+		backing := make([]byte, size)
+		buf, err := r.NewArrayBufferWithOptions(backing, ArrayBufferOptions{ExternallyAccounted: true})
+		require.NoError(t, err)
+		require.NoError(t, r.Global.SetProp(r, r.KeyFromGoString("host"), ObjectValue(buf)))
+
+		view, err := runScriptValue(t, r, "new Uint8Array(host, 16, 64)")
+		require.NoError(t, err)
+		nb, _, _, err := r.TransferView(view)
+		require.ErrorIs(t, err, ErrMemoryLimit)
+		require.Nil(t, nb)
+		require.False(t, buf.IsDetachedBuffer(), "source buffer must remain attached when allocation fails")
+	})
+}

@@ -582,9 +582,11 @@ func (e *env) rsControllerSpec() classSpec {
 				}
 				v := engine.Arg(args, 0)
 				if c.bytes {
-					if _, ok := viewBytes(v); !ok {
-						return undefined, r.TypeError("The chunk of a byte stream must be an ArrayBufferView")
+					transferred, err := c.e.transferByteChunk(v)
+					if err != nil {
+						return undefined, err
 					}
+					v = transferred
 				}
 				return undefined, c.enqueue(v)
 			}},
@@ -1298,6 +1300,26 @@ func (e *env) uint8Array(data []byte) (engine.Value, error) {
 		return undefined, err
 	}
 	return e.uint8ArrayOver(buf)
+}
+
+// transferByteChunk implements the transfer step of
+// ReadableByteStreamControllerEnqueue: it detaches v's underlying ArrayBuffer
+// and returns a fresh Uint8Array over the transferred backing store preserving
+// byteOffset and byteLength.
+func (e *env) transferByteChunk(v engine.Value) (engine.Value, error) {
+	newBuf, off, byteLen, err := e.r.TransferView(v)
+	if err != nil {
+		return undefined, err
+	}
+	ctor, err := e.need(e.intrinsics().uint8Array, "Uint8Array")
+	if err != nil {
+		return undefined, err
+	}
+	return e.r.Construct(engine.ObjectValue(ctor), []engine.Value{
+		engine.ObjectValue(newBuf),
+		engine.IntValue(off),
+		engine.IntValue(byteLen),
+	}, nil)
 }
 
 // uint8ArrayOver returns a Uint8Array over the ArrayBuffer buf.
