@@ -56,6 +56,14 @@ type Options struct {
 	// Zero means no limit. The guide's "Memory limit" tells what is
 	// counted.
 	MemoryLimit int64
+	// MaxOutputBytes bounds serialized host output bytes in AppendJSON /
+	// AppendJSONWith and estimated exported bytes in ToGo. Exceeding it
+	// returns a RangeError wrapping ErrOutputLimit. Zero means no limit.
+	MaxOutputBytes int64
+	// MaxToGoNodes bounds the total number of values/entries exported by a
+	// single ToGo call. Exceeding it returns a RangeError wrapping
+	// ErrOutputLimit. Zero means no limit.
+	MaxToGoNodes int
 }
 
 // Runtime is one JavaScript global environment with at most one loaded
@@ -103,7 +111,17 @@ func JITEnabled() bool { return engine.JITEnabled() }
 
 // NewRuntime creates a runtime.
 func NewRuntime(opts Options) *Runtime {
-	rt := &Runtime{realm: engine.NewRealmWith(engine.RealmOptions{SharedIntrinsics: !opts.MutableIntrinsics, TimeZone: opts.TimeZone, Clock: opts.Clock, Locale: opts.Locale, MaxDynamicSource: opts.MaxDynamicSource, DisableDynamicCode: opts.DisableDynamicCode, MemoryLimit: opts.MemoryLimit})}
+	rt := &Runtime{realm: engine.NewRealmWith(engine.RealmOptions{
+		SharedIntrinsics:   !opts.MutableIntrinsics,
+		TimeZone:           opts.TimeZone,
+		Clock:              opts.Clock,
+		Locale:             opts.Locale,
+		MaxDynamicSource:   opts.MaxDynamicSource,
+		DisableDynamicCode: opts.DisableDynamicCode,
+		MemoryLimit:        opts.MemoryLimit,
+		MaxOutputBytes:     opts.MaxOutputBytes,
+		MaxToGoNodes:       opts.MaxToGoNodes,
+	})}
 	if opts.Importer != nil {
 		rt.realm.SetImportHooks(opts.Importer.engineHooks())
 	}
@@ -472,6 +490,16 @@ func (rt *Runtime) Interrupt(v any) { rt.realm.Interrupt(v) }
 // ClearInterrupt drops a pending interrupt.
 func (rt *Runtime) ClearInterrupt() { rt.realm.ClearInterrupt() }
 
+// ResetAfterCancel restores a reusable runtime to a clean call boundary after
+// a canceled or limit-interrupted call by clearing any pending interrupt,
+// releasing transient call data, and resetting the per-request allocation
+// budget. Module-level bindings and globals mutated by JavaScript remain
+// intact; use a fresh Runtime for strict isolation across untrusted tenants.
+func (rt *Runtime) ResetAfterCancel() {
+	rt.ClearInterrupt()
+	rt.ReleaseCallData()
+}
+
 // ResetAllocation starts a new budget of Options.MemoryLimit: what the
 // runtime counted since the last reset goes back to zero. The last
 // measurement of RebaseAllocation stays, so that what a long-lived program
@@ -782,6 +810,11 @@ func (rt *Runtime) appendJSON(dst []byte, v Value, strict bool) (out []byte, err
 			return dst, err
 		}
 		return append(dst, text...), nil
+	}
+	if !ok && err == nil {
+		if maxBytes := r.MaxOutputBytes(); maxBytes > 0 && int64(len("null")) > maxBytes {
+			err = r.OutputLimitError("JSON output exceeds byte limit (%d)", maxBytes)
+		}
 	}
 	if err = r.ReleaseJobs(err); err != nil {
 		return dst, err

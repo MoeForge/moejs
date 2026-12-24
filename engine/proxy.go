@@ -1215,6 +1215,10 @@ func (r *Realm) proxyToGo(o *Object, v Value, st *toGoState) (any, error) {
 	out := make(map[string]any, len(keys))
 	st.add(o, out)
 	for _, k := range keys {
+		keyStr := k.GoString()
+		if err := st.chargeBytes(r, int64(len(keyStr))); err != nil {
+			return nil, err
+		}
 		ev, err := r.proxyGet(o, k, v)
 		if err != nil {
 			if st.strict {
@@ -1222,7 +1226,7 @@ func (r *Realm) proxyToGo(o *Object, v Value, st *toGoState) (any, error) {
 			}
 			ev = Undefined()
 		}
-		if out[k.GoString()], err = r.toGo(ev, st); err != nil {
+		if out[keyStr], err = r.toGo(ev, st); err != nil {
 			return nil, err
 		}
 	}
