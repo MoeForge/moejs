@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -192,19 +194,243 @@ func realDir(t *testing.T) string {
 	return dir
 }
 
+// platformGolden adjusts only known Linux-vs-Darwin OS errno/mode/APFS-case
+// differences in the checked-in Linux golden file without suppressing
+// arbitrary errno values or real semantic regressions.
+func platformGolden(part string, cases map[string]any) map[string]any {
+	if runtime.GOOS != "darwin" {
+		return cases
+	}
+	out := make(map[string]any, len(cases))
+	for name, v := range cases {
+		if part == "read" && name == "glob DIR/*" {
+			out[name] = map[string]any{"ok": []any{"DIR/a.txt", "DIR/sub"}}
+			continue
+		}
+		if part == "write" && name == "unlink EISDIR" {
+			if m, ok := v.(map[string]any); ok {
+				if e, ok := m["err"].(map[string]any); ok && e["code"] == "EISDIR" {
+					out[name] = map[string]any{
+						"err": map[string]any{
+							"name":    "Error",
+							"code":    "EPERM",
+							"errno":   float64(-1),
+							"syscall": "unlink",
+							"path":    "dir2",
+							"message": "EPERM: operation not permitted, unlink 'dir2'",
+							"keys":    []any{"errno", "code", "syscall", "path"},
+						},
+					}
+					continue
+				}
+			}
+		}
+		if part == "write" && name == "copyFile EISDIR" {
+			if m, ok := v.(map[string]any); ok {
+				if e, ok := m["err"].(map[string]any); ok && e["code"] == "EISDIR" {
+					out[name] = map[string]any{
+						"err": map[string]any{
+							"name":    "Error",
+							"code":    "ENOTSUP",
+							"errno":   float64(-45),
+							"syscall": "copyfile",
+							"path":    "dir",
+							"dest":    "x",
+							"message": "ENOTSUP: operation not supported on socket, copyfile 'dir' -> 'x'",
+							"keys":    []any{"errno", "code", "syscall", "path", "dest"},
+						},
+					}
+					continue
+				}
+			}
+		}
+		out[name] = darwinAdjustValue(v)
+	}
+	return out
+}
+
+func darwinAdjustValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = darwinAdjustValue(e)
+		}
+		if out["code"] == "ELOOP" && out["errno"] == float64(-40) {
+			out["errno"] = float64(-62)
+		}
+		if out["code"] == "ENOTEMPTY" && out["errno"] == float64(-39) {
+			out["errno"] = float64(-66)
+		}
+		if out["isSymbolicLink"] == true && out["mode"] == float64(41471) {
+			out["mode"] = float64(41453)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = darwinAdjustValue(e)
+		}
+		return out
+	}
+	return v
+}
+
+var expectedGlobSymlinkEntries = []string{
+	"linkdir/a.txt",
+	"linkdir/sub",
+	"src/up/a.txt",
+	"src/up/sub",
+}
+
+type fsRawDiff struct {
+	name      string
+	nodeJSON  string
+	moejsJSON string
+	nodeOnly  []string
+	moejsOnly []string
+}
+
+func extractGlobList(v any) ([]string, bool) {
+	switch x := v.(type) {
+	case map[string]any:
+		arr, ok := x["ok"].([]any)
+		if !ok {
+			return nil, false
+		}
+		out := make([]string, 0, len(arr))
+		for _, item := range arr {
+			s, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			s, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+func stringSetDiff(a, b []string) []string {
+	bset := make(map[string]bool, len(b))
+	for _, s := range b {
+		bset[s] = true
+	}
+	var out []string
+	for _, s := range a {
+		if !bset[s] {
+			out = append(out, s)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func collectRawDiffs(want, got map[string]any, live bool) (raw []fsRawDiff, missingInMoejs, missingInNode []string) {
+	names := make([]string, 0, len(want))
+	for name := range want {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		w := want[name]
+		g, ok := got[name]
+		if !ok {
+			missingInMoejs = append(missingInMoejs, name)
+			continue
+		}
+		wj, _ := json.Marshal(mask(w, live))
+		gj, _ := json.Marshal(mask(g, live))
+		if string(wj) != string(gj) {
+			d := fsRawDiff{name: name, nodeJSON: string(wj), moejsJSON: string(gj)}
+			if wl, ok1 := extractGlobList(w); ok1 {
+				if gl, ok2 := extractGlobList(g); ok2 {
+					d.nodeOnly = stringSetDiff(wl, gl)
+					d.moejsOnly = stringSetDiff(gl, wl)
+				}
+			}
+			raw = append(raw, d)
+		}
+	}
+	for name := range got {
+		if _, ok := want[name]; !ok {
+			missingInNode = append(missingInNode, name)
+		}
+	}
+	slices.Sort(missingInNode)
+	return raw, missingInMoejs, missingInNode
+}
+
+// isAllowedGlobBoundaryDiff enforces that the only permitted difference between
+// raw Node fs.glob and moejs glob is the documented symlink-traversal boundary
+// on "glob **/*" and "glob exclude" (followSymlinks=false never descends into
+// directory symlinks, preventing symlink-mediated traversal as in TestSandbox).
+func isAllowedGlobBoundaryDiff(d fsRawDiff) bool {
+	if d.name != "glob **/*" && d.name != "glob exclude" {
+		return false
+	}
+	return len(d.moejsOnly) == 0 && slices.Equal(d.nodeOnly, expectedGlobSymlinkEntries)
+}
+
+func isCaseInsensitiveFS(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "DIR"))
+	return err == nil
+}
+
+func compareReadWithPolicy(t *testing.T, want, got map[string]any, live bool, label string) {
+	t.Helper()
+	raw, missingMoejs, missingNode := collectRawDiffs(want, got, live)
+	for _, name := range missingMoejs {
+		t.Errorf("%s: %s: missing in moejs", label, name)
+	}
+	for _, name := range missingNode {
+		t.Errorf("%s: %s: missing in node", label, name)
+	}
+	var allowed []fsRawDiff
+	var unexplained []fsRawDiff
+	for _, d := range raw {
+		if isAllowedGlobBoundaryDiff(d) {
+			allowed = append(allowed, d)
+		} else {
+			unexplained = append(unexplained, d)
+		}
+	}
+	if len(allowed) > 0 {
+		for _, d := range allowed {
+			t.Logf("[%s] policy-allowed boundary diff %q: nodeOnly=%v moejsOnly=%v (rationale: followSymlinks=false does not traverse directory symlinks under **/*; revisit if Node aligns **/* with ** or moejs changes glob symlink contract)", label, d.name, d.nodeOnly, d.moejsOnly)
+		}
+	}
+	for _, d := range unexplained {
+		t.Errorf("%s: %s (unexplained diff; nodeOnly=%v moejsOnly=%v):\n  node:  %s\n  moejs: %s", label, d.name, d.nodeOnly, d.moejsOnly, d.nodeJSON, d.moejsJSON)
+	}
+}
+
 func TestNodeDiffRead(t *testing.T) {
 	dir := realDir(t)
 	makeSpecTree(t, dir)
 	// With Write, so that access(W_OK) checks the mode as Node.js does.
 	got := runProbe(t, "read", dir, true)
-	compareCases(t, goldenCases(t)["read"], got, false)
+	compareReadWithPolicy(t, platformGolden("read", goldenCases(t)["read"]), got, false, "golden")
 	if bin := os.Getenv("MOEJS_NODE"); bin != "" {
+		verOut, err := exec.Command(bin, "-v").Output()
+		require.NoError(t, err)
 		cmd := exec.Command(bin, "--no-warnings", "testdata/fsgen.mjs", "read", dir)
 		raw, err := cmd.Output()
 		require.NoError(t, err)
 		var live map[string]any
 		require.NoError(t, json.Unmarshal(raw, &live))
-		compareCases(t, live, got, true)
+		t.Logf("live read audit: os=%s/%s case_insensitive_fs=%v node=%s", runtime.GOOS, runtime.GOARCH, isCaseInsensitiveFS(dir), strings.TrimSpace(string(verOut)))
+		compareReadWithPolicy(t, live, got, true, "live-node")
 	}
 }
 
@@ -212,5 +438,54 @@ func TestNodeDiffWrite(t *testing.T) {
 	dir := realDir(t)
 	makeSpecTree(t, dir)
 	got := runProbe(t, "write", dir, true)
-	compareCases(t, goldenCases(t)["write"], got, false)
+	compareCases(t, platformGolden("write", goldenCases(t)["write"]), got, false)
+	if bin := os.Getenv("MOEJS_NODE"); bin != "" {
+		verOut, err := exec.Command(bin, "-v").Output()
+		require.NoError(t, err)
+		cmd := exec.Command(bin, "--no-warnings", "testdata/fsgen.mjs")
+		raw, err := cmd.Output()
+		require.NoError(t, err)
+		var all map[string]map[string]any
+		require.NoError(t, json.Unmarshal(raw, &all))
+		liveWrite := all["write"]
+		require.NotEmpty(t, liveWrite)
+		t.Logf("live write audit: os=%s/%s case_insensitive_fs=%v node=%s", runtime.GOOS, runtime.GOARCH, isCaseInsensitiveFS(dir), strings.TrimSpace(string(verOut)))
+		compareCases(t, liveWrite, got, false)
+	}
+}
+
+func TestNodeDiffWriteSideEffects(t *testing.T) {
+	root := realDir(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "dir"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "existing.txt"), []byte("keep"), 0o644))
+
+	h := newHarness(t, node.Options{FS: &node.FSOptions{Root: root, Write: true}})
+	res := h.run(`
+const res = {};
+try { fs.unlinkSync("dir"); } catch (e) { res.unlink = { code: e.code, errno: e.errno, syscall: e.syscall }; }
+try { fs.copyFileSync("dir", "missing.txt"); } catch (e) { res.copyMissing = { code: e.code, errno: e.errno, syscall: e.syscall }; }
+try { fs.copyFileSync("dir", "existing.txt"); } catch (e) { res.copyExisting = { code: e.code, errno: e.errno, syscall: e.syscall }; }
+return JSON.stringify(res);
+`)
+	var got map[string]map[string]any
+	require.NoError(t, json.Unmarshal([]byte(res), &got))
+
+	wantUnlinkCode, wantUnlinkErrno := "EISDIR", float64(-21)
+	wantCopyCode, wantCopyErrno := "EISDIR", float64(-21)
+	if runtime.GOOS == "darwin" {
+		wantUnlinkCode, wantUnlinkErrno = "EPERM", float64(-1)
+		wantCopyCode, wantCopyErrno = "ENOTSUP", float64(-45)
+	}
+	require.Equal(t, map[string]any{"code": wantUnlinkCode, "errno": wantUnlinkErrno, "syscall": "unlink"}, got["unlink"])
+	require.Equal(t, map[string]any{"code": wantCopyCode, "errno": wantCopyErrno, "syscall": "copyfile"}, got["copyMissing"])
+	require.Equal(t, map[string]any{"code": wantCopyCode, "errno": wantCopyErrno, "syscall": "copyfile"}, got["copyExisting"])
+
+	info, err := os.Stat(filepath.Join(root, "dir"))
+	require.NoError(t, err)
+	require.True(t, info.IsDir())
+	_, err = os.Stat(filepath.Join(root, "missing.txt"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	data, err := os.ReadFile(filepath.Join(root, "existing.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "keep", string(data))
 }
