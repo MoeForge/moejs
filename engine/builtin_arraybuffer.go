@@ -215,6 +215,78 @@ func (r *Realm) DetachArrayBufferWithKey(v Value, key *ArrayBufferDetachKey) err
 	return r.TypeError("DetachArrayBuffer: %s is not an ArrayBuffer", r.DisplayString(v))
 }
 
+// TransferView transfers ownership of the ArrayBuffer viewed by v (a
+// TypedArray or DataView) into a new ArrayBuffer, detaching v's buffer so the
+// producer can no longer mutate or alias enqueued bytes. Resizable buffers
+// stay resizable. The returned byte range covers only whole elements of
+// the current view. SharedArrayBuffers, detached or out-of-bounds views,
+// empty views and buffers with a host detach key return a TypeError
+// without changing the source.
+func (r *Realm) TransferView(v Value) (newBuf *Object, offset, length int, err error) {
+	if !v.IsObject() {
+		return nil, 0, 0, r.TypeError("The chunk of a byte stream must be an ArrayBufferView")
+	}
+	o := v.AsObject()
+	var view *dataView
+	switch o.class {
+	case ClassTypedArray:
+		ta, ok := dataOk(o, kindTypedArray)
+		if !ok {
+			return nil, 0, 0, r.TypeError("The chunk of a byte stream must be an ArrayBufferView")
+		}
+		view = &ta.view
+		// A length-tracking array can end partway through an element
+		// after a resize. Keep an out-of-bounds length negative.
+		length = ta.length() << elemShift[ta.kind]
+	case ClassDataView:
+		dv, ok := dataOk(o, kindDataView)
+		if !ok {
+			return nil, 0, 0, r.TypeError("The chunk of a byte stream must be an ArrayBufferView")
+		}
+		view = dv
+		length = dv.byteLength()
+	default:
+		return nil, 0, 0, r.TypeError("The chunk of a byte stream must be an ArrayBufferView")
+	}
+	if view.buf.class == ClassSharedArrayBuffer {
+		return nil, 0, 0, r.TypeError("Cannot enqueue a view over a SharedArrayBuffer")
+	}
+	b := view.data
+	if b.detached {
+		return nil, 0, 0, r.TypeError("Cannot enqueue a view of a detached ArrayBuffer")
+	}
+	if length < 0 {
+		return nil, 0, 0, r.TypeError("Cannot enqueue an out-of-bounds ArrayBufferView")
+	}
+	if length == 0 {
+		return nil, 0, 0, r.TypeError("Cannot enqueue a zero-length chunk in a byte stream")
+	}
+	if b.detachKey != nil {
+		return nil, 0, 0, r.TypeError("ArrayBuffer has a host detach key")
+	}
+	data, maxLen := b.data, b.max
+	if b.externallyAccounted {
+		if data, err = r.copyExternalBytes(data, len(data)); err != nil {
+			return nil, 0, 0, err
+		}
+	}
+	b.data, b.detached = nil, true
+	nb := r.newBufferObject(r.binaryIntr().ArrayBufferPrototype, ClassArrayBuffer, data, maxLen)
+	return nb, view.offset, length, nil
+}
+
+// TransferViewToUint8Array performs TransferView and returns a fixed-length
+// Uint8Array over the transferred range. The range is already validated and
+// no JavaScript runs between the transfer and creation of the view.
+func (r *Realm) TransferViewToUint8Array(v Value) (Value, error) {
+	buf, offset, length, err := r.TransferView(v)
+	if err != nil {
+		return Undefined(), err
+	}
+	proto := r.binaryIntr().typedArrayPrototypes[elemUint8]
+	return ObjectValue(r.newTypedArrayObject(proto, elemUint8, buf, offset, length)), nil
+}
+
 // NewArrayBuffer returns a fixed-length ArrayBuffer over data, which it
 // does not copy: JavaScript reads and writes data itself, so the host must
 // not modify data while JavaScript may read it. Nothing is written past

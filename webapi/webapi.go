@@ -557,7 +557,7 @@ func (e *env) getName(v engine.Value, name string) (engine.Value, error) {
 
 // iterResult creates { value, done }.
 func (e *env) iterResult(v engine.Value, done bool) engine.Value {
-	o := e.r.NewObject()
+	o := e.r.NewObjectCap(2)
 	o.DefineOwnDataFast(e.r, e.keys.value, v, attrMethod)
 	o.DefineOwnDataFast(e.r, e.keys.done, engine.Bool(done), attrMethod)
 	return engine.ObjectValue(o)

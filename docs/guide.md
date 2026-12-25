@@ -1501,10 +1501,16 @@ shared frozen builtins have no such hook.
   `POST` only on 301 and 302. A redirect to another origin (another
   scheme, host or port) drops `Authorization`, `Cookie` and
   `Proxy-Authorization`, as undici does.
-- Streams: `type: "bytes"` streams take `ArrayBufferView` chunks and
-  have no `byobRequest`. `getReader({ mode: "byob" })` throws a
-  `TypeError`. A source's `pull` that returns no promise counts as done at
-  once rather than a microtask later.
+- On a `type: "bytes"` stream, `enqueue(view)` transfers the entire
+  `ArrayBuffer`, detaching it from the producer. The reader receives a
+  `Uint8Array` with the view's byte offset and current byte length.
+  As in Node.js 24, resizable buffers stay resizable and a length-tracking
+  typed array contributes only whole elements. A `DataView` contributes
+  every byte in its range. Empty, detached or out-of-bounds views, shared
+  buffers and buffers with a host detach key cause a `TypeError` without
+  changing the source. Byte streams have no `byobRequest`, and
+  `getReader({ mode: "byob" })` throws a `TypeError`. A source's `pull`
+  that returns no promise counts as done immediately.
 - `URL` follows the current URL Standard, internationalized domain names
   included, and does not report validation errors that do not fail the
   parse.

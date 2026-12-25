@@ -921,7 +921,12 @@ species 构造函数，所以脚本定义的 `Promise[Symbol.species]` getter �
 - 长于 4 KiB 的请求方法是 `TypeError`，真实的方法远没有这么长。
 - 重定向遵循 Go 的方法规则：301、302 和 303 把 `GET`、`HEAD` 以外的方法都改成 `GET`；Fetch 标准在 301 和 302 时只改 `POST`。
   重定向到另一个源（scheme、主机或端口不同）时去掉 `Authorization`、`Cookie` 和 `Proxy-Authorization`，和 undici 一样。
-- 流：`type: "bytes"` 的流接受 `ArrayBufferView` 数据块，没有 `byobRequest`；`getReader({ mode: "byob" })` 抛出 `TypeError`。
+- 在 `type: "bytes"` 的流上，`enqueue(view)` 转移整个 `ArrayBuffer`，使生产者的缓冲区分离。
+  读取端拿到的 `Uint8Array` 保留视图的字节偏移量和当前字节长度。与 Node.js 24 一样，
+  可调整大小的缓冲区转移后仍可调整大小，跟踪长度的类型化数组只包含完整的元素，`DataView`
+  则包含视图范围内的所有字节。视图为空、已分离或越界，或底层缓冲区是共享缓冲区或带有宿主分离密钥时，
+  `enqueue` 抛出 `TypeError`，源缓冲区保持原状。字节流没有 `byobRequest`，
+  `getReader({ mode: "byob" })` 抛出 `TypeError`。
   数据源的 `pull` 不返回 promise 时立即算作完成，而不是晚一个微任务。
 - `URL` 遵循当前的 URL 标准，包括国际化域名，不报告不导致解析失败的校验错误。
 - `performance` 有 `now()`、`timeOrigin` 和 `toJSON()`，没有 mark、measure 和性能条目。
