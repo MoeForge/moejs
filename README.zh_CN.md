@@ -101,8 +101,8 @@ JIT 不支持启用 hardened runtime 的 macOS 应用和 iOS。
 每个进程映射的机器码内存上限为 256 MiB，没有单独的已编译函数数量上限，
 也没有公开的内存上限设置。template tree 被回收时释放机器码。
 编译后的 frame 最多支持 256 个寄存器，每个函数最多有 16 个 D region。
-设置了内存限制的 runtime 不进入 D region。阈值过低时，编译开销可能超过
-执行节省的时间，尤其是只运行一次的脚本。
+设置内存限制后，D 层仍可优化热点循环。JIT 会禁用对象池，由 Go 逐次计入
+分配的内存。阈值过低时，编译开销可能超过执行节省的时间，尤其是只运行一次的脚本。
 
 V8 suite v7，测量会话始于 2026-11-29：单核，3 轮，保留每个配置总分居中的那轮。
 默认解释器得分 **1,442**，baseline JIT **2,486（1.72×）**，
@@ -334,7 +334,7 @@ func main() {
 }
 ```
 
-`Call` 直接接收 JSON 文本，因为请求带来的参数通常就是这样。`ParseJSONString` 把文本交给插件时不拷贝，也就是上面图里"直接读调用方的字符串"那一行。HTTP 处理函数可以把请求体读进 `strings.Builder`，知道 `r.ContentLength` 时先按它预留空间，再传 `b.String()`，这个字符串和 builder 共用同一块内存。`ParseJSON` 接收 `[]byte`，会先拷贝一份。`FromGo` 接收 Go 的 map、切片和结构体。
+`Call` 直接接收 JSON 文本，因为请求带来的参数通常就是这样。`ParseJSONString` 把文本交给插件时不拷贝，也就是上面图里"直接读调用方的字符串"那一行。HTTP 处理函数可以把请求体读进 `strings.Builder`，知道 `r.ContentLength` 时先按它预留空间，再传 `b.String()`，这个字符串和 builder 共用同一块内存。`ParseJSON` 直接读取 `[]byte`，只复制需要保留的字符串数据，返回后调用方就能复用缓冲区。`FromGo` 接收 Go 的 map、切片和结构体。
 
 服务端照 `Plugin` 这样调用插件，每个请求的开销最小。从池里取一个运行时只是一次 channel 接收，新建运行时并加载最大的插件约需 71 µs。
 运行时池、模块图、TypeScript、值的转换、Promise、错误和事件循环的细节见[使用指南](docs/guide.zh_CN.md)，每个函数的说明见[包文档](https://pkg.go.dev/github.com/MoeForge/moejs)。

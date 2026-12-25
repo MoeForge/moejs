@@ -164,6 +164,7 @@ var jitStats struct {
 	compiled, failed, codeBytes, sessions atomic.Int64
 	exits                                 [jitExitCount]atomic.Int64
 	opExits, helperExits, lightExits      [256]atomic.Int64 // by opcode
+	mapOne                                atomic.Int64      // published singleton maps with a direct JavaScript callback
 	lightEnv                              atomic.Int64      // env exits run light (jitEnvRun)
 	wbFlushes, wbWords                    atomic.Int64      // barrier log flushes and the words they applied (jitWBFlush)
 	denseDemoted                          atomic.Int64      // call-dense code demoted to run (jitDenseNote)
@@ -317,6 +318,9 @@ func jitWriteStats(w io.Writer) {
 		fmt.Fprintf(w, "moejs-jit: call-dense code demoted %d\n", n)
 	}
 	jitWriteBuiltinStats(w)
+	if n := jitStats.mapOne.Load(); n != 0 {
+		fmt.Fprintf(w, "moejs-jit: singleton map callbacks %d\n", n)
+	}
 	if n, m := jitStats.idleShort.Load(), jitStats.idleLoop.Load(); n+m != 0 {
 		fmt.Fprintf(w, "moejs-jit: idle code demoted: short %d, with a loop %d\n", n, m)
 	}

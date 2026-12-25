@@ -243,16 +243,18 @@ func TestJITFuelRegionCall(t *testing.T) {
 func TestJITFuelRefusedEntry(t *testing.T) {
 	r, get := jitStepRealm(t, true, `
 	function child(x) { return x+1; }
-	function caller(n) {
+	function other(x) { return x+1; }
+	function caller(n, fn) {
 		var x=[0][0];
 		while (n!==0) {
-			x=child(x);
+			x=fn(x);
 			if (n===1) return x;
 			n--;
 		}
 		return x;
 	}
-	for (var k=0;k<600;k++) caller(400);`)
+	other(0); other(0);
+	for (var k=0;k<600;k++) caller(400, child);`)
 	fn := get("caller")
 	f := jitFuncOf(fn.AsObject().funcData().meta)
 	c := f.code.Load()
@@ -262,13 +264,13 @@ func TestJITFuelRefusedEntry(t *testing.T) {
 	if _, live := jitOptSession(c, f); !live {
 		t.Fatal("caller has no live loop region")
 	}
-	// Stay in the baseline and refuse child before consuming its tick.
-	// The call in the live loop zeroes the refill, and the early return
-	// leaves it untouched. Only the root entry counts against NewArray.
+	// Miss the region's callee guard and refuse the baseline call
+	// before consuming its tick. The early return leaves the zero
+	// budget untouched. Only the root entry counts against NewArray.
 	r.SetMemoryLimit(1 << 40)
 	before := jitStats.exits[jitExitEntry].Load()
 	steps := jitStats.opExits[bytecode.NewArray].Load()
-	if v, err := r.callValue(fn, Undefined(), []Value{IntValue(1)}); err != nil || v != IntValue(1) {
+	if v, err := r.callValue(fn, Undefined(), []Value{IntValue(1), get("other")}); err != nil || v != IntValue(1) {
 		t.Fatalf("caller: %v, %v", v, err)
 	}
 	if jitStats.exits[jitExitEntry].Load() != before+1 || jitStats.opExits[bytecode.NewArray].Load() != steps+1 {

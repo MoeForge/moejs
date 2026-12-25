@@ -38,6 +38,7 @@ var N = 1 << 15;
 var big = [];
 for (var i = 0; i < N; i++) big.push({k: i, s: i * 3});
 var H = {a: 0, b: 0, c: 0, d: 0};
+var field = Object.keys(H)[0];
 var ring = new Array(256).fill(0);
 function P(k) { this.k = k; this.t = k + 1; }
 function hold(n) { var g = null; for (var i = 0; i < n; i++) g = {i: i, n: g}; return g.i; }
@@ -64,11 +65,11 @@ function ins(r, n) {
 	var bad = 0;
 	var v0 = function () { return r; }, v1 = function () { return r + 1; };
 	var v2 = function () { return r + 2; }, v3 = function () { return r + 3; };
-	H.a = v0; H.b = v1; H.c = v2; H.d = v3;
+	H[field] = v0; H.b = v1; H.c = v2; H.d = v3;
 	v0 = 0; v1 = 0; v2 = 0; v3 = 0;
 	hold(n);
 	if (H.a() !== r || H.b() !== r + 1 || H.c() !== r + 2 || H.d() !== r + 3) bad++;
-	H.a = 0; H.b = 0; H.c = 0; H.d = 0;
+	H[field] = 0; H.b = 0; H.c = 0; H.d = 0;
 	return bad;
 }
 function mix(r) {

@@ -4,6 +4,7 @@ package engine
 
 import (
 	"errors"
+	"reflect"
 	"sort"
 	"unsafe"
 
@@ -610,11 +611,27 @@ func (r *Realm) jitCallBuiltin(frames []Value, ctx *jitCtx, s *jitSess, c *jitCo
 	if fd.kind != FuncNative {
 		return false, nil
 	}
-	if c.dense != nil {
-		r.jitDenseNote(c, (*Object)(frames[rec].ptr), site.pc, jitFuncval(fd.nat().native))
-	}
 	if r.callDepth >= MaxCallDepth {
 		return false, nil
+	}
+	native := jitFuncval(fd.nat().native)
+	if native == jitFuncval(objectKeys) && argc == 1 && frames[fa+2].IsObject() && (jitNoLight == nil || !jitNoLight[bytecode.Call]) {
+		// Only the shape branch: no host materialization, traps, getters
+		// or interrupt polls. The caller already excluded memory limits.
+		arg := frames[fa+2].AsObject()
+		if arg.flags&flagHasLazy == 0 && hasOnlyShapeProps(arg) {
+			v, err := objectKeys(r, Undefined(), frames[fa+2:fa+3:fa+3])
+			frames[fa] = v
+			if jitCfg.stats {
+				jitStats.exits[jitExitLight].Add(1)
+				jitStats.lightExits[bytecode.Call].Add(1)
+				jitStatLight(reflect.ValueOf(objectKeys).Pointer(), site)
+			}
+			return true, err
+		}
+	}
+	if c.dense != nil {
+		r.jitDenseNote(c, (*Object)(frames[rec].ptr), site.pc, native)
 	}
 	st := &r.interp
 	fi := s.fi0 + (s.rec0-rec)/jitRecSlots
@@ -746,7 +763,14 @@ func (r *Realm) jitNatives(frames []Value, ctx *jitCtx, s *jitSess, needPool *bo
 			r.jitNatPublish(frames, ctx, s, fa, hb+argc)
 		}
 		r.callDepth++
-		res, err := callee.AsObject().funcData().nat().native(r, this, r.interp.stack[hb:hb+argc:hb+argc])
+		native := callee.AsObject().funcData().nat().native
+		args := r.interp.stack[hb : hb+argc : hb+argc]
+		var res Value
+		if argc == 1 && jitFuncval(native) == jitFuncval(arrayProtoMap) {
+			res, err = r.jitMapOne(this, args)
+		} else {
+			res, err = native(r, this, args)
+		}
 		if r.interruptFlag.Load() == flagMeasure && err == nil {
 			err = r.measureAfterCall(res)
 		}

@@ -235,7 +235,25 @@ func jsonMaybeSpecial(x uint64) uint64 {
 //
 // GC safety: as in isASCII, the []byte view of g is read-only and local.
 func jsonASCII(g string) (ascii, plain bool) {
-	b := unsafe.Slice(unsafe.StringData(g), len(g))
+	i := jsonPlainEnd(g, 0)
+	if i == len(g) {
+		return true, true
+	}
+	return g[i] < 0x80 && isASCII(g[i:]), false
+}
+
+// jsonPlainEnd is jsonScan with swarMSB. Test the first few words
+// individually. On longer runs the cheaper jsonMaybeSpecial rules
+// out 64 ordinary bytes at a time, falling back to jsonScan at the first
+// possible special byte (including spaces and exclamation marks).
+func jsonPlainEnd(g string, start int) int {
+	b := unsafe.Slice(unsafe.StringData(g), len(g))[start:]
+	for i := 0; i < 64 && len(b) >= 8; i += 8 {
+		if m := jsonSpecial(binary.LittleEndian.Uint64(b), swarMSB); m != 0 {
+			return start + i + bits.TrailingZeros64(m)>>3
+		}
+		b = b[8:]
+	}
 	for len(b) >= 64 {
 		m := jsonMaybeSpecial(binary.LittleEndian.Uint64(b)) |
 			jsonMaybeSpecial(binary.LittleEndian.Uint64(b[8:])) |
@@ -250,11 +268,7 @@ func jsonASCII(g string) (ascii, plain bool) {
 		}
 		b = b[64:]
 	}
-	i := jsonScan(g, len(g)-len(b), swarMSB)
-	if i == len(g) {
-		return true, true
-	}
-	return g[i] < 0x80 && isASCII(g[i:]), false
+	return jsonScan(g, len(g)-len(b), swarMSB)
 }
 
 // jsonEscapes returns the top bit of each byte of x (little-endian) that
@@ -333,38 +347,32 @@ const jsonShortMax = 16
 
 // plain returns the String of a literal with no escape and no byte >= 0x80,
 // one per content among the recent short ones.
-func (p *jsonParser) plain(lit string) *String {
+func (p *jsonParser) plain(lit string) (*String, error) {
 	if len(lit) == 0 {
-		return emptyString
+		return emptyString, nil
 	}
 	if len(lit) > jsonShortMax {
-		if lz := p.r.lazy; lz != nil && lz.mem != nil {
-			return p.r.sharedPlain(lit)
+		if p.mode&(jsonLimited|jsonCopy) != 0 {
+			return p.keepPlain(lit)
 		}
-		return &String{s: lit, n: int32(len(lit)), kind: strASCII, flags: strSlice, json: jsonPlain}
+		return &String{s: lit, n: int32(len(lit)), kind: strASCII, flags: strSlice, json: jsonPlain}, nil
 	}
 	slot := strSlot(lit)
 	if s := p.short[slot]; s != nil && s.s == lit {
-		return s
+		return s, nil
 	}
 	var s *String
-	if lz := p.r.lazy; lz != nil && lz.mem != nil {
-		s = p.r.sharedPlain(lit)
+	if p.mode&(jsonLimited|jsonCopy) != 0 {
+		var err error
+		s, err = p.keepPlain(lit)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		s = &String{s: lit, n: int32(len(lit)), kind: strASCII, flags: strSlice, json: jsonPlain}
 	}
 	p.short[slot] = s
-	return s
-}
-
-// sharedPlain is plain's String of a realm with a memory limit: charged,
-// and with the text it shares the units of as its share root
-// (memAccount.jsonText), which the live measurement counts.
-//
-//go:noinline
-func (r *Realm) sharedPlain(lit string) *String {
-	r.chargeSlow(stringHeaderSize, memString)
-	return &String{s: lit, n: int32(len(lit)), kind: strASCII, json: jsonPlain, right: r.lazy.mem.jsonText}
+	return s, nil
 }
 
 // quoteASCII writes the quoted body of the ASCII string str. The interrupt

@@ -548,7 +548,7 @@ session:
 			}
 			c := (*jitCode)(frames[ctx.rec/16+3].ptr)
 			site := &c.sites[ctx.site]
-			if ctx.memLim != 0 || !r.jitLightRun(frames, &ctx, site) {
+			if ctx.memLim != 0 && !site.noCharge || !r.jitLightRun(frames, &ctx, site) {
 				ctx.exit = uint32(site.full)
 				break
 			}
@@ -593,10 +593,16 @@ session:
 				// exit's safe point (jitSafepoint), before the refill.
 				jitSafepoint()
 				s.exhausted = true
+				s.setFuel(&ctx, jitFuel)
 			} else {
 				s.refused = true
+				// A limit refuses every native call before its tick.
+				// Refilling here would keep a loop that calls on each
+				// iteration from ever sampling its back edge.
+				if ctx.memLim == 0 || t.c.d == nil || len(t.c.d.hdrs) == 0 {
+					s.setFuel(&ctx, jitFuel)
+				}
 			}
-			s.setFuel(&ctx, jitFuel)
 			apply := bytecode.Op(t.fd.code.Code[pc]) == bytecode.ApplyArguments
 			if apply {
 				// jitApplyArguments counted apply's depth before the call,
@@ -630,7 +636,7 @@ session:
 						// what its windows missed (jit_opt.go).
 						r.jitOptExitCall(&ctx, &t, pc, frames[t.f+int(bytecode.DecodeA(w))])
 					}
-					if jitOptFuncRegions && ctx.memLim == 0 {
+					if jitOptFuncRegions {
 						// A sample of the callee (its function region;
 						// MOEJS_JIT_DFUNC: the code has none otherwise).
 						jitOptCallee(frames[t.f+int(bytecode.DecodeA(w))])

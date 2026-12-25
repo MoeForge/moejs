@@ -62,10 +62,10 @@ const (
 // makes without leaving (jcNatArray), set by init: their initializers
 // reach jitDenseNote through the engine's calls, a cycle for a variable's
 // initializer.
-var jitDenseInline [6]uintptr
+var jitDenseInline [7]uintptr
 
 func init() {
-	jitDenseInline = [...]uintptr{jitNatPushFn, jitNatPopFn, jitNatSqrtFn, jitNatMaxFn, jitNatMinFn, jitNatIsArrayFn}
+	jitDenseInline = [...]uintptr{jitNatPushFn, jitNatPopFn, jitNatSqrtFn, jitNatMaxFn, jitNatMinFn, jitNatIsArrayFn, jitNatIndexOfFn}
 }
 
 // jitDense is the watch of call-dense code (jitCode.dense).

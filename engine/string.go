@@ -49,8 +49,8 @@ const (
 	// strLazyWide marks a lazy string whose content decodes to UTF-16
 	// rather than ASCII.
 	strLazyWide
-	// strLazyRooted marks a lazy string a parse under a memory limit made:
-	// its p points at a rootedLazyData, which holds its share root
+	// strLazyRooted marks a lazy string with room for a share root.
+	// Its p points at a rootedLazyData, which holds that root
 	// (string_lazy.go).
 	strLazyRooted
 )

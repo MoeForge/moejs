@@ -531,6 +531,19 @@ func (b *builder) arith(c *cur, op bytecode.Op, x, y *Value) *Value {
 // saw int32 results (an exact conversion under a guard).
 func (b *builder) narrow(c *cur, v *Value) *Value {
 	if b.resultType(c.in.pc, TDouble) == TInt32 {
+		// A widened loop header takes the counter as a double even
+		// when the increment only produced int32s during profiling.
+		// Keep the double across the back edge instead of guarding an
+		// exact conversion and immediately converting back.
+		if b.inl == nil && b.headers[c.in.next] {
+			r := bytecode.DecodeA(c.in.w)
+			if c.in.op == bytecode.PostInc || c.in.op == bytecode.PostDec {
+				r = bytecode.DecodeB(c.in.w)
+			}
+			if b.spec[r] == TDouble {
+				return v
+			}
+		}
 		d := b.emit(c, OpD2IX, TInt32, v)
 		b.guard(c, d, ExitGuardKind, c.in.pc)
 		return d

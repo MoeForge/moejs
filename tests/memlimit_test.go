@@ -231,7 +231,7 @@ func TestMemoryLimitStats(t *testing.T) {
 	assert.Zero(t, st2.RequestAllocatedBytes)
 	assert.Equal(t, st.AllocatedBytes, st2.AllocatedBytes)
 
-	// FromGo's wrappers and ParseJSON's copy are counted.
+	// FromGo's wrappers and ParseJSON's containers are counted.
 	arg, err := rt.ParseJSON([]byte(`{"a": [1, 2, {"b": "c"}], "d": "e"}`))
 	require.NoError(t, err)
 	_, err = rt.FromGo(map[string]any{"list": []any{map[string]any{"x": 1}}})

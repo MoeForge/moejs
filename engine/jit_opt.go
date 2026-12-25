@@ -81,15 +81,14 @@ import (
 //
 // # MemoryLimit
 //
-// A realm with a memory limit enters no region: its native frames'
-// registers must all be in their slots whenever Go may measure (the
-// memlive walk reads the published frames), and the pool is off. The header
-// check and jitOptFuel test ctx.memLim. A limit set while a region runs is
-// seen at the session's next exit, which a region reaches only through the
-// baseline: every region exit writes every live value back into its slot
-// first, and a region's direct call wrote every register the code after it
-// reads into its slot before the call, so what the publication copies is
-// complete.
+// The same region runs with or without a limit. No measurement can run
+// inside it. PoolOK is checked before each allocation, so a limited realm
+// exits to the baseline and Go charges the object. Every exit, including
+// the back-edge fuel exit, restores live values to their frame slots.
+// A direct call does this before jumping, including its operands and
+// values live in handlers (opt.callWrites). Under a limit jitEmitEntry
+// refuses the call and jitPublishCall copies the registers before Go
+// calls the callee. Profiling uses jitPublishOp just like a baseline step.
 
 // The D tier's parameters.
 const (
@@ -432,32 +431,26 @@ func jitRegionCheckTarget(L *Lower, pc int) masm.Label {
 	return l
 }
 
-// jitEmitRegionCheck emits the check of header hi's slot: a live region is
-// entered (its prologue) unless the realm has a memory limit; else the
-// code goes on at in (by a jump when jump is set, else by falling
-// through).
+// jitEmitRegionCheck enters the live region of header hi. An empty
+// slot continues at in, by a jump or by falling through.
 func jitEmitRegionCheck(L *Lower, hi int, in masm.Label, jump bool) {
 	a := L.A
 	d := L.code.d
-	enter := a.NewLabel()
 	// Another realm can clear the slot at any time. Jump to the entry
 	// we tested. d.regs keeps even an invalidated region alive.
 	a.MovePtr(masm.R0, uintptr(unsafe.Pointer(&d.slot[hi])))
 	a.Load(masm.W64, masm.R0, masm.Mem(masm.R0, 0))
-	a.BranchCmpImm(masm.Ne, masm.W64, masm.R0, 0, enter)
 	if jump {
-		a.Jump(in)
-	}
-	emit := func() {
-		a.Bind(enter)
-		a.BranchCmpMemImm(masm.Ne, masm.W64, L.Ctx(jitCtxMemLim), 0, in)
+		a.BranchCmpImm(masm.Eq, masm.W64, masm.R0, 0, in)
 		a.JumpReg(masm.R0)
+		return
 	}
-	if jump {
-		emit()
-	} else {
-		a.Defer(emit)
-	}
+	enter := a.NewLabel()
+	a.BranchCmpImm(masm.Ne, masm.W64, masm.R0, 0, enter)
+	a.Defer(func() {
+		a.Bind(enter)
+		a.JumpReg(masm.R0)
+	})
 }
 
 // jitRegion is one compiled region. The exit stub reads tab and cnt (the
@@ -601,7 +594,7 @@ var (
 func (r *Realm) jitOptFuel(frames []Value, ctx *jitCtx, s *jitSess, t *jitTop, site *jitSite, addr uintptr) (_ uintptr, res Value, done bool, err error) {
 	d := t.c.d
 	h := int(site.to)
-	if d == nil || ctx.memLim != 0 || t.c.demoted() {
+	if d == nil || t.c.demoted() {
 		// Demoted code's last native activations: no window, no
 		// region (jitOptCompile refuses it).
 		return addr, Value{}, false, nil
@@ -703,7 +696,7 @@ func (r *Realm) jitOptFuel(frames []Value, ctx *jitCtx, s *jitSess, t *jitTop, s
 		jitStatOpt(cerr)
 		return addr, Value{}, false, nil
 	}
-	if p.pc == h && ctx.memLim == 0 {
+	if p.pc == h {
 		jitDStats.Enters.Add(1)
 		return reg.entry, Value{}, false, nil
 	}

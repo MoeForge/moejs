@@ -656,7 +656,7 @@ const (
 // allocates past the slack hits. The host's Go code outside any call, and
 // its ChargeMemory in a call it holds (HoldJobs) or in a host function
 // called from Go, measure at once, as RebaseAllocation does, but in
-// ParseJSONString and FromGo, which hold what they build until they return
+// ParseJSON, ParseJSONString and FromGo, which hold what they build until they return
 // and so wait.
 // The walk takes the realm's roots and the registered ones (AddLiveRoots);
 // it misses what only the host's Go code holds between calls.
@@ -761,7 +761,7 @@ func (r *Realm) betweenJobs(m *memAccount) {
 
 // builtinRuns reports whether a builtin may hold what a measurement made
 // now cannot reach: a builtin running keeps values only in Go (holding,
-// also the host's ParseJSONString and FromGo), a native may run with no
+// also the host's ParseJSON, ParseJSONString and FromGo), a native may run with no
 // frame below it, or a frame's instruction runs a builtin (holds). With no
 // frame and no call it is the host's Go code, which a measurement takes as
 // RebaseAllocation does: what it holds there it registers (AddLiveRoots).

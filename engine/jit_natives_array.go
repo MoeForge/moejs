@@ -34,14 +34,10 @@ import (
 // it: an extensible ClassArray, not lazy, shared, a prototype (bumpEpoch),
 // sealed or frozen, with inline elements, a writable length equal to their
 // count and no ext (no sparse elements), and a prototype chain without
-// indexed properties (indexFreeProtos). The realm's call checks are the
-// stub's: at MaxCallDepth and under a memory limit (whose charge
-// measurement reads the published frame) the stub takes the call. The
-// stub's other refusals (frame table and stack room) are about its
-// publication, which these calls skip: neither builtin can throw, run
-// JavaScript, allocate or change the prototype epoch here, so nothing
-// reads the frame's entry or window, and native code needs no refresh
-// (jitRefresh) after them.
+// indexed properties (indexFreeProtos). At MaxCallDepth the stub takes
+// the call. These paths can skip publication even under a memory limit:
+// neither can throw, run JavaScript, allocate or change the prototype
+// epoch here. Growth always goes through the stub so Go can charge it.
 //
 // Every other case goes on into the stub as it was: R0, R1 and R3 are kept.
 //
@@ -54,6 +50,8 @@ import (
 var (
 	jitNatPushFn    = jitFuncval(arrayProtoPush)
 	jitNatPopFn     = jitFuncval(arrayProtoPop)
+	jitNatKeysFn    = jitFuncval(objectKeys)
+	jitNatIndexOfFn = jitFuncval(arrayProtoIndexOf)
 	jitNatIsArrayFn = jitFuncval(arrayIsArray)
 	jitNatSqrtFn    = jitMathFuncval(AtomSqrt)
 	jitNatMaxFn     = jitMathFuncval(AtomMax)
@@ -130,7 +128,6 @@ func jcNatArray(L *Lower) {
 		// IsArray observes only the argument's class. Proxies can throw or
 		// unwrap to an array, so keep them on the ordinary builtin path.
 		jcNatArgc(L, 1, stub)
-		a.BranchCmpMemImm(masm.Ne, w64, L.Ctx(jitCtxMemLim), 0, stub)
 		no, yes, store := a.NewLabel(), a.NewLabel(), a.NewLabel()
 		a.BranchCmpMemImm(masm.Ne, w64, joMem(r2, 40), int64(tagObject), no)
 		a.Load(w64, r4, joMem(r2, 32))
@@ -146,6 +143,17 @@ func jcNatArray(L *Lower) {
 		a.MoveImm(r7, 0)
 		a.StorePair(joMem(r2, 0), r7, r6)
 		a.JumpMem(L.Ctx(jitCtxArg + 8*jitNatResume))
+	})
+	// Object.keys can allocate the result in Go without publishing
+	// the caller. jitCallBuiltin checks the argument before doing so.
+	a.MovePtr(r6, jitNatKeysFn)
+	a.BranchCmp(masm.Eq, w64, r5, r6, L.leaveLabel())
+	indexOf := a.NewLabel()
+	a.MovePtr(r6, jitNatIndexOfFn)
+	a.BranchCmp(masm.Eq, w64, r5, r6, indexOf)
+	a.Defer(func() {
+		a.Bind(indexOf)
+		jcNatIndexOf(L, stub)
 	})
 	jcNatMath(L, stub)
 	a.Bind(pop)
@@ -202,13 +210,87 @@ func jcNatArray(L *Lower) {
 	a.Bind(stub)
 }
 
-// jcNatPlainArray branches to miss unless the realm takes the call here
-// (no memory limit, below MaxCallDepth) and R[A+1] (R2 = the address of
-// R[A]) is a plain array (jcNatArray) whose prototype chain has no indexed
-// properties, and leaves the array in R4. Clobbers R5, R7, R8.
+// jcNatIndexOf searches short dense arrays. No prototype guard is
+// needed: a hole leaves before any observable work, so Go can repeat
+// the search, including HasProperty. Stay below the first interrupt
+// poll and take only exact int32 fromIndex values.
+// R2 points at R[A], R4 holds the array and R5 the index.
+func jcNatIndexOf(L *Lower, stub masm.Label) {
+	a := L.A
+	a.BranchCmpMemImm(masm.Ne, w64, L.Ctx(jitCtxMemLim), 0, stub)
+	a.Load(w64, r7, L.Ctx(jitCtxDepthAt))
+	a.BranchCmpMemImm(masm.Ge, w32, joMem(r7, 0), MaxCallDepth, stub)
+	a.BranchCmpMemImm(masm.Ne, w64, joMem(r2, 24), int64(tagObject), stub)
+	a.Load(w64, r4, joMem(r2, 16))
+	a.BranchCmpImm(masm.Eq, w64, r4, 0, stub)
+	a.BranchCmpMemImm(masm.Ne, w8, joMem(r4, joObjClass), int64(ClassArray), stub)
+	a.BranchTestMemImm(masm.Zero, w8, joMem(r4, joObjBits), int64(bitInlineElems), stub)
+	a.Load(w32, r6, joMem(r4, joElemN))
+	a.BranchCmpImm(masm.Above, w32, r6, min(64, interruptStride-1), stub)
+	a.BranchCmpMem(masm.Ne, w32, joMem(r4, joObjAux), r6, stub)
+
+	start, loop, next, found := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.MoveImm(r5, 0)
+	a.ShrImm(w32, r7, r1, 16)
+	a.AndImm(w32, r7, r7, 0xff)
+	a.BranchCmpImm(masm.Eq, w32, r7, 1, start)
+	a.BranchCmpImm(masm.Ne, w32, r7, 2, stub)
+	jcNatNumber(L, r7, r8, 48, stub)
+	a.MoveBitsToDouble(f0, r7)
+	a.BranchConvertDoubleToInt32(r5, f0, stub, false)
+	a.BranchCmpImm(masm.Ge, w32, r5, 0, start)
+	a.Add(w32, r5, r5, r6)
+	a.BranchCmpImm(masm.Ge, w32, r5, 0, start)
+	a.MoveImm(r5, 0)
+	a.Bind(start)
+	a.BranchCmp(masm.Below, w32, r5, r6, loop)
+	absent := a.NewLabel()
+	a.Bind(absent)
+	a.MoveImm(r5, -1)
+	a.Bind(found)
+	a.ConvertInt32ToDouble(f0, r5)
+	jcNatStoreNumber(L)
+
+	a.Bind(loop)
+	a.Load(w64, r6, joMem(r4, joElemP))
+	a.ShlImm(w64, r7, r5, 4)
+	a.Add(w64, r6, r6, r7)
+	a.LoadPair(r7, r8, joMem(r6, 0))
+	joBranchHole(L, r7, r8, stub)
+	scalar := a.NewLabel()
+	a.BranchCmpImm(masm.Eq, w64, r7, 0, scalar)
+	a.BranchCmpMem(masm.Ne, w64, joMem(r2, 40), r8, next)
+	a.Load(w64, r6, joMem(r2, 32))
+	a.BranchCmp(masm.Eq, w64, r6, r7, found)
+	// Distinct string and BigInt pointers can still compare equal.
+	jcSameBitsDiffer(L, r7, r8, r6, r8, next)
+	a.Jump(stub)
+
+	a.Bind(scalar)
+	a.BranchCmpMemImm(masm.Ne, w64, joMem(r2, 32), 0, next)
+	a.ShrImm(w64, r6, r8, 48)
+	number := a.NewLabel()
+	a.BranchCmpImm(masm.Ne, w32, r6, int64(reservedPrefix>>48), number)
+	a.BranchCmpMem(masm.Eq, w64, joMem(r2, 40), r8, found)
+	a.Jump(next)
+	a.Bind(number)
+	// Ordered equality joins the zeros and rejects NaN, including
+	// the reserved NaNs used for non-number scalars.
+	a.MoveBitsToDouble(f0, r8)
+	a.LoadDouble(f1, joMem(r2, 40))
+	a.BranchDouble(masm.FEq, f0, f1, found)
+	a.Bind(next)
+	a.AddImm(w32, r5, r5, 1)
+	a.BranchCmpMem(masm.Above, w32, joMem(r4, joElemN), r5, loop)
+	a.Jump(absent)
+}
+
+// jcNatPlainArray branches to miss unless the call depth is below
+// MaxCallDepth and R[A+1] (R2 = the address of R[A]) is a plain array
+// (jcNatArray) whose prototype chain has no indexed properties, and
+// leaves the array in R4. Clobbers R5, R7, R8.
 func jcNatPlainArray(L *Lower, miss masm.Label) {
 	a := L.A
-	a.BranchCmpMemImm(masm.Ne, w64, L.Ctx(jitCtxMemLim), 0, miss)
 	a.Load(w64, r7, L.Ctx(jitCtxDepthAt))
 	a.BranchCmpMemImm(masm.Ge, w32, joMem(r7, 0), MaxCallDepth, miss)
 	a.BranchCmpMemImm(masm.Ne, w64, joMem(r2, 16+8), int64(tagObject), miss)
@@ -364,4 +446,47 @@ func jcNatStoreNumber(L *Lower) {
 	a.MoveImm(r7, 0)
 	a.StorePair(joMem(r2, 0), r7, r6)
 	a.JumpMem(L.Ctx(jitCtxArg + 8*jitNatResume))
+}
+
+// jitMapOne specializes a published map call with a single argument on
+// a one-element array. Keep the frame and the fourth argument slot:
+// callback stack traces include Array.map, and a callback may enable
+// memory accounting. With default species and one present element there
+// is no next lookup, even if the callback mutates the receiver.
+func (r *Realm) jitMapOne(this Value, args []Value) (Value, error) {
+	if !this.IsObject() || !args[0].IsObject() || r.callDepth >= MaxCallDepth {
+		return arrayProtoMap(r, this, args)
+	}
+	o, fn := this.AsObject(), args[0].AsObject()
+	if o.class != ClassArray || o.arrayLen() != 1 || o.shape != r.arrayRoot || o.lazyOrDict() || fn.class != ClassFunction {
+		return arrayProtoMap(r, this, args)
+	}
+	fd := fn.funcData()
+	v, ok := denseElement(o, 0)
+	if !ok || fd.kind != FuncBytecode && fd.kind != funcJIT || !r.speciesIntact() {
+		return arrayProtoMap(r, this, args)
+	}
+	if jitCfg.stats {
+		jitStats.mapOne.Add(1)
+	}
+	a := r.NewArrayLen(1)
+	argv := r.pushArgs(4)
+	argv[0], argv[1], argv[2], argv[3] = v, IntValue(0), this, ObjectValue(a)
+	// CallObject with the builtin still counted, so no job drain. A
+	// callback that runs in the interpreter stays there.
+	r.callDepth++
+	var val Value
+	var err error
+	if fd.kind == FuncBytecode {
+		val, err = r.enterFrame(fn, fd, Undefined(), argv[:3])
+	} else {
+		val, err = r.jitEnterFrame(fn, fd, Undefined(), argv[:3])
+	}
+	r.callDepth--
+	r.popArgs(4)
+	if err != nil {
+		return Undefined(), err
+	}
+	a.elems()[0] = val
+	return ObjectValue(a), nil
 }

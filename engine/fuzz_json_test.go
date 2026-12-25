@@ -43,6 +43,7 @@ func FuzzJSON(f *testing.F) {
 		`{"__proto__":1,"a":1,"a":2,"1":3,"0":4}`,
 		`"\ud800"`, `"\udc00\ud800x"`, `"\uD83D\uDE00"`, "\"\xff\"", "\"\t\"",
 		`[1,]`, `{"a":1,}`, `01`, `1.`, `.5`, `+1`, `-`, `"\x41"`, `'a'`, `[1 2]`,
+		"\"\xff\"?", "\"\xff\\u0\xff", "\"\xff\\u12", "\"\xed\xa0\x80\\n\xff\"",
 		"\ufeff1", "1\n\r\t ", `{"a" 1}`, `nul`, `[`, `"`, `"\u12"`, `tRue`,
 		strings.Repeat("[", 400) + strings.Repeat("]", 400),
 		`["a\\\"b\\", "\\\\\"", "\n\t\"\u00e9x", "é\n\\"]`, `"a\n` + strings.Repeat(`\t`, 40) + `\""`, "\"\\n\x01\"",
@@ -52,6 +53,12 @@ func FuzzJSON(f *testing.F) {
 	f.Fuzz(func(t *testing.T, text string) {
 		r := NewRealm()
 		v, err := r.JSONParse(FromGoString(text))
+		input := []byte(text)
+		fromBytes, byteErr := r.JSONParseBytes(input)
+		clear(input)
+		if (byteErr == nil) != (err == nil) || err != nil && byteErr.Error() != err.Error() {
+			t.Fatalf("JSON.parse error=%v, JSONParseBytes error=%v", err, byteErr)
+		}
 		if err != nil {
 			if _, ok := err.(*Exception); !ok {
 				t.Fatalf("parse error is %T, want a SyntaxError exception: %v", err, err)
@@ -74,6 +81,10 @@ func FuzzJSON(f *testing.F) {
 		s1, err := r.JSONStringify(v)
 		if err != nil || s1 == nil {
 			t.Fatalf("stringify of a parsed value: %v, %v", s1, err)
+		}
+		fromCopy, err := r.JSONStringify(fromBytes)
+		if err != nil || fromCopy == nil || !s1.Equals(fromCopy) {
+			t.Fatalf("JSON.parse produced %v, byte parse produced %v (%v)", s1, fromCopy, err)
 		}
 		v2, err := r.JSONParse(s1)
 		if err != nil {
