@@ -150,3 +150,61 @@ func TestHostArrayBufferTransferViewExternalCopiesAndCharges(t *testing.T) {
 		require.False(t, buf.IsDetachedBuffer(), "source buffer must remain attached when allocation fails")
 	})
 }
+
+func TestHostArrayBufferTransferViewDetachKey(t *testing.T) {
+	r := NewRealmWith(RealmOptions{SharedIntrinsics: true})
+	key := new(ArrayBufferDetachKey)
+	buf, err := r.NewArrayBufferWithOptions([]byte{1, 2, 3}, ArrayBufferOptions{DetachKey: key})
+	require.NoError(t, err)
+	require.NoError(t, r.Global.SetProp(r, r.KeyFromGoString("host"), ObjectValue(buf)))
+	for _, expr := range []string{"new Uint8Array(host)", "new DataView(host, 1)"} {
+		view, err := runScriptValue(t, r, expr)
+		require.NoError(t, err)
+		moved, _, _, err := r.TransferView(view)
+		assertErrorKind(t, err, KindTypeError, "host detach key")
+		require.Nil(t, moved)
+		require.False(t, buf.IsDetachedBuffer())
+		data, ok := buf.BufferData()
+		require.True(t, ok)
+		require.Equal(t, []byte{1, 2, 3}, data)
+	}
+	require.NoError(t, r.DetachArrayBufferWithKey(ObjectValue(buf), key))
+}
+
+func TestTransferViewToUint8ArrayAccounting(t *testing.T) {
+	r := NewRealmWith(RealmOptions{SharedIntrinsics: true, MemoryLimit: 1 << 20})
+	data := []byte{9, 1, 2, 3, 4, 9}
+	buf, err := r.NewArrayBuffer(data)
+	require.NoError(t, err)
+	require.NoError(t, r.Global.SetProp(r, r.KeyFromGoString("host"), ObjectValue(buf)))
+	src, err := runScriptValue(t, r, "new Uint8Array(host, 1, 4)")
+	require.NoError(t, err)
+	live := func(v Value) int64 {
+		return r.MeasureLive(func(add func(Value)) {
+			add(src)
+			add(v)
+		})
+	}
+	base := live(Undefined())
+	before := r.Stats()
+	dst, err := r.TransferViewToUint8Array(src)
+	require.NoError(t, err)
+	after := r.Stats()
+
+	// Two new wrappers, with the same backing store counted exactly once.
+	const wrappers = int64(unsafe.Sizeof(bufferObject{}) + unsafe.Sizeof(typedArrayObject{}))
+	require.Equal(t, int64(2), after.Objects-before.Objects)
+	require.Equal(t, wrappers, after.AllocatedBytes-before.AllocatedBytes)
+	require.Equal(t, wrappers, live(dst)-base)
+	require.True(t, buf.IsDetachedBuffer())
+	o := dst.AsObject()
+	require.Equal(t, ClassTypedArray, o.Class())
+	require.True(t, o.IsExtensible())
+	require.Same(t, r.binaryIntr().typedArrayPrototypes[elemUint8], o.Proto())
+	ta := dataOf(o, kindTypedArray)
+	require.Equal(t, elemUint8, ta.kind)
+	require.Equal(t, 1, ta.view.offset)
+	require.Equal(t, 4, ta.view.length)
+	require.Same(t, r.binaryIntr().ArrayBufferPrototype, ta.view.buf.Proto())
+	require.Same(t, &data[1], &ta.viewed()[0])
+}

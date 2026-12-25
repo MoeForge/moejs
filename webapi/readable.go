@@ -545,14 +545,12 @@ func (c *rsController) pullSteps(req readRequest) error {
 }
 
 func (e *env) rsControllerSpec() classSpec {
-	ctl := func(r *engine.Realm, this engine.Value, name string) (*rsController, error) {
-		return thisAs[*rsController](r, this, "ReadableStreamDefaultController.prototype."+name)
-	}
+	const method = "ReadableStreamDefaultController.prototype."
 	return classSpec{
 		name: "ReadableStreamDefaultController",
 		members: []member{
 			{name: "desiredSize", get: func(r *engine.Realm, this engine.Value, _ []engine.Value) (engine.Value, error) {
-				c, err := ctl(r, this, "desiredSize")
+				c, err := thisAs[*rsController](r, this, method+"desiredSize")
 				if err != nil {
 					return undefined, err
 				}
@@ -563,7 +561,7 @@ func (e *env) rsControllerSpec() classSpec {
 				return engine.NumberValue(d), nil
 			}},
 			{name: "close", fn: func(r *engine.Realm, this engine.Value, _ []engine.Value) (engine.Value, error) {
-				c, err := ctl(r, this, "close")
+				c, err := thisAs[*rsController](r, this, method+"close")
 				if err != nil {
 					return undefined, err
 				}
@@ -573,7 +571,7 @@ func (e *env) rsControllerSpec() classSpec {
 				return undefined, c.close()
 			}},
 			{name: "enqueue", fn: func(r *engine.Realm, this engine.Value, args []engine.Value) (engine.Value, error) {
-				c, err := ctl(r, this, "enqueue")
+				c, err := thisAs[*rsController](r, this, method+"enqueue")
 				if err != nil {
 					return undefined, err
 				}
@@ -582,23 +580,22 @@ func (e *env) rsControllerSpec() classSpec {
 				}
 				v := engine.Arg(args, 0)
 				if c.bytes {
-					transferred, err := c.e.transferByteChunk(v)
+					v, err = c.e.r.TransferViewToUint8Array(v)
 					if err != nil {
 						return undefined, err
 					}
-					v = transferred
 				}
 				return undefined, c.enqueue(v)
 			}},
 			{name: "error", fn: func(r *engine.Realm, this engine.Value, args []engine.Value) (engine.Value, error) {
-				c, err := ctl(r, this, "error")
+				c, err := thisAs[*rsController](r, this, method+"error")
 				if err != nil {
 					return undefined, err
 				}
 				return undefined, c.errorWith(engine.Arg(args, 0))
 			}},
 			{name: "byobRequest", get: func(r *engine.Realm, this engine.Value, _ []engine.Value) (engine.Value, error) {
-				if _, err := ctl(r, this, "byobRequest"); err != nil {
+				if _, err := thisAs[*rsController](r, this, method+"byobRequest"); err != nil {
 					return undefined, err
 				}
 				return engine.Null(), nil
@@ -792,9 +789,7 @@ func (e *env) release(rd *rsReader) error {
 }
 
 func (e *env) readerSpec() classSpec {
-	reader := func(r *engine.Realm, this engine.Value, name string) (*rsReader, error) {
-		return thisAs[*rsReader](r, this, "ReadableStreamDefaultReader.prototype."+name)
-	}
+	const method = "ReadableStreamDefaultReader.prototype."
 	return classSpec{
 		name: "ReadableStreamDefaultReader", length: 1,
 		ctor: func(r *engine.Realm, args []engine.Value, newTarget *engine.Object) (engine.Value, error) {
@@ -818,31 +813,22 @@ func (e *env) readerSpec() classSpec {
 		},
 		members: []member{
 			{name: "closed", get: func(r *engine.Realm, this engine.Value, _ []engine.Value) (engine.Value, error) {
-				rd, err := reader(r, this, "closed")
+				rd, err := thisAs[*rsReader](r, this, method+"closed")
 				if err != nil {
 					return e.rejectedErr(err)
 				}
 				return rd.closed.value(), nil
 			}},
 			{name: "read", fn: func(r *engine.Realm, this engine.Value, _ []engine.Value) (engine.Value, error) {
-				rd, err := reader(r, this, "read")
+				rd, err := thisAs[*rsReader](r, this, method+"read")
 				if err != nil {
 					return e.rejectedErr(err)
 				}
 				if rd.s == nil {
 					return e.rejected(e.typeError("This readable stream reader has been released and cannot be used to read from its previous owner stream")), nil
 				}
-				// A chunk already queued resolves a promise created
-				// fulfilled, without resolving functions. The pull it
-				// starts may release the reader.
-				if s := rd.s; s.state == rsReadable && s.ctrl.queued() > 0 {
-					s.disturbed = true
-					var v engine.Value
-					if err := s.ctrl.pullSteps(readRequest{onChunk: func(x engine.Value) error { v = x; return nil }}); err != nil {
-						return undefined, err
-					}
-					return e.resolved(e.iterResult(v, false))
-				}
+				// A queued chunk settles this promise directly in pullSteps,
+				// even if pulling the next chunk releases the reader.
 				req := readRequest{p: e.newPromise()}
 				if err := e.read(rd, req); err != nil {
 					return undefined, err
@@ -850,7 +836,7 @@ func (e *env) readerSpec() classSpec {
 				return req.p.value(), nil
 			}},
 			{name: "releaseLock", fn: func(r *engine.Realm, this engine.Value, _ []engine.Value) (engine.Value, error) {
-				rd, err := reader(r, this, "releaseLock")
+				rd, err := thisAs[*rsReader](r, this, method+"releaseLock")
 				if err != nil {
 					return undefined, err
 				}
@@ -860,7 +846,7 @@ func (e *env) readerSpec() classSpec {
 				return undefined, e.release(rd)
 			}},
 			{name: "cancel", fn: func(r *engine.Realm, this engine.Value, args []engine.Value) (engine.Value, error) {
-				rd, err := reader(r, this, "cancel")
+				rd, err := thisAs[*rsReader](r, this, method+"cancel")
 				if err != nil {
 					return e.rejectedErr(err)
 				}
@@ -1300,26 +1286,6 @@ func (e *env) uint8Array(data []byte) (engine.Value, error) {
 		return undefined, err
 	}
 	return e.uint8ArrayOver(buf)
-}
-
-// transferByteChunk implements the transfer step of
-// ReadableByteStreamControllerEnqueue: it detaches v's underlying ArrayBuffer
-// and returns a fresh Uint8Array over the transferred backing store preserving
-// byteOffset and byteLength.
-func (e *env) transferByteChunk(v engine.Value) (engine.Value, error) {
-	newBuf, off, byteLen, err := e.r.TransferView(v)
-	if err != nil {
-		return undefined, err
-	}
-	ctor, err := e.need(e.intrinsics().uint8Array, "Uint8Array")
-	if err != nil {
-		return undefined, err
-	}
-	return e.r.Construct(engine.ObjectValue(ctor), []engine.Value{
-		engine.ObjectValue(newBuf),
-		engine.IntValue(off),
-		engine.IntValue(byteLen),
-	}, nil)
 }
 
 // uint8ArrayOver returns a Uint8Array over the ArrayBuffer buf.
