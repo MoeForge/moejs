@@ -5,9 +5,12 @@ import (
 	"hash/maphash"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf16"
 	"unsafe"
+
+	"github.com/MoeForge/moejs/internal/regexpsyntax"
 )
 
 // String builtins. Every method coerces `this` in spec order,
@@ -860,16 +863,22 @@ func decodeUnitAt(u []uint16, i int) (rune, int) {
 	return rune(c), 1
 }
 
-func isCased(r rune) bool { return unicode.IsUpper(r) || unicode.IsLower(r) || unicode.IsTitle(r) }
+var (
+	casedPropSet = sync.OnceValue(func() regexpsyntax.Set {
+		s, _ := regexpsyntax.BinaryPropertySet("Cased")
+		return s
+	})
+	caseIgnorablePropSet = sync.OnceValue(func() regexpsyntax.Set {
+		s, _ := regexpsyntax.BinaryPropertySet("Case_Ignorable")
+		return s
+	})
+)
 
-// isCaseIgnorable approximates the Unicode Case_Ignorable property.
-func isCaseIgnorable(r rune) bool {
-	switch r {
-	case '\'', '.', ':', '^', '`', 0xAD, 0xB7, 0x2018, 0x2019, 0x2024, 0x2027:
-		return true
-	}
-	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf, unicode.Lm, unicode.Sk)
-}
+func isCased(r rune) bool { return casedPropSet().Has(r) }
+
+// isCaseIgnorable reports the Unicode Case_Ignorable property from the
+// engine's pinned UCD tables (shared with RegExp \p{Case_Ignorable}).
+func isCaseIgnorable(r rune) bool { return caseIgnorablePropSet().Has(r) }
 
 // isFinalSigma implements the Final_Sigma condition for the sigma at u[i]:
 // preceded by a cased letter and not followed by one, skipping

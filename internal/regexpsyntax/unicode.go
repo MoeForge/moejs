@@ -201,6 +201,10 @@ func scriptSet(value string, ext bool) (Set, bool) {
 	}), true
 }
 
+// BinaryPropertySet returns the decoded set for an ECMA-262 Table 67 binary
+// Unicode property (name or alias), sharing the regexp engine's pinned UCD.
+func BinaryPropertySet(name string) (Set, bool) { return binaryPropertySet(name) }
+
 // binaryPropertySet returns the set of a binary property of table 67 (name
 // or alias).
 func binaryPropertySet(name string) (Set, bool) {
