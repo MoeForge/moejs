@@ -91,14 +91,25 @@ func (e *Exception) Message() string {
 
 // Unwrap returns the Go error a native function returned when the thrown
 // value is the Error built for it (see hostErrorValue), so errors.Is and
-// errors.As see through a throw that JavaScript did not replace; for a
-// RangeError of a value nested too deep, ErrTooDeep.
+// errors.As see through that throw. It also returns the compiler error from
+// EvalScript, or ErrTooDeep for a RangeError of a value nested too deep.
 func (e *Exception) Unwrap() error {
 	if !e.Value.IsObject() {
 		return nil
 	}
 	if ed := e.Value.AsObject().ErrorData(); ed != nil {
 		return ed.hostErr
+	}
+	return nil
+}
+
+// CompileError returns the compiler error kept by EvalScript, or nil for
+// other exceptions.
+func (e *Exception) CompileError() error {
+	if e.Value.IsObject() {
+		if ed := e.Value.AsObject().ErrorData(); ed != nil && ed.hostCompile {
+			return ed.hostErr
+		}
 	}
 	return nil
 }
@@ -219,7 +230,8 @@ type ErrorData struct {
 	frames       []StackFrame
 	stack        Value // formatted string, or whatever was assigned to `stack`
 	materialized bool
-	hostErr      error // the Go error this Error was thrown for (hostErrorValue), or ErrTooDeep
+	hostCompile  bool  // hostErr came from EvalScript's compiler
+	hostErr      error // the Go cause exposed by Exception.Unwrap
 }
 
 // Frames returns the captured compact stack.

@@ -189,7 +189,8 @@ func (r *Realm) sourceText(strs []*String, sep int, out []string) ([]string, err
 
 // EvalScript compiles src as a classic script named name with the
 // installed compiler and runs it (RunScript). A compile error is a thrown
-// SyntaxError, a missing compiler or DisableDynamicCode a thrown EvalError,
+// SyntaxError with Exception.CompileError set. A missing compiler or
+// DisableDynamicCode is a thrown EvalError,
 // and a src of more bytes than MaxDynamicSource a thrown RangeError; an
 // interrupt stops the compile. The script is dynamic code (dynamic.go): the
 // realm keeps nothing for it once the program no longer runs its functions.
@@ -206,7 +207,12 @@ func (r *Realm) EvalScript(name, src string) (Value, error) {
 	}
 	code, err := c.CompileScript(name, src, r.CheckInterrupt)
 	if err != nil {
-		return Undefined(), r.compileError(err)
+		compileErr := r.compileError(err)
+		if exc, ok := compileErr.(*Exception); ok {
+			data := exc.Value.AsObject().ErrorData()
+			data.hostErr, data.hostCompile = err, true
+		}
+		return Undefined(), compileErr
 	}
 	d, err := r.dynMeta(code, nil)
 	if err != nil {

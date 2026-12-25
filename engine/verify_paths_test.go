@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -16,6 +17,48 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestEvalScriptCompileError(t *testing.T) {
+	SetCompiler(compiler.Hook{})
+	t.Cleanup(func() { SetCompiler(nil) })
+	r := NewRealm()
+	_, err := r.EvalScript("input.js", "\nlet x = ;")
+	var exc *Exception
+	require.ErrorAs(t, err, &exc)
+	require.Equal(t, "SyntaxError", exc.Name())
+	var diagnostic *syntax.Error
+	require.ErrorAs(t, err, &diagnostic)
+	require.Same(t, diagnostic, exc.CompileError())
+	assert.Equal(t, "input.js", diagnostic.Name)
+	assert.Equal(t, 2, diagnostic.Line)
+	assert.Equal(t, 9, diagnostic.Col)
+
+	for _, source := range []string{`throw new SyntaxError("runtime");`, `eval("let x = ;");`} {
+		_, err := r.EvalScript("input.js", source)
+		require.ErrorAs(t, err, &exc)
+		assert.Equal(t, "SyntaxError", exc.Name())
+		assert.NoError(t, exc.CompileError())
+	}
+	hostErr := errors.New("from a native call")
+	name := r.InternGoString("fromHost")
+	native := r.NewNativeFunction(name, 0, func(*Realm, Value, []Value) (Value, error) {
+		return Undefined(), hostErr
+	})
+	r.bindGlobal(name, ObjectValue(native))
+	_, err = r.EvalScript("input.js", `fromHost()`)
+	require.ErrorAs(t, err, &exc)
+	assert.ErrorIs(t, err, hostErr)
+	assert.NoError(t, exc.CompileError())
+
+	r.Interrupt("stop before compiling")
+	_, err = r.EvalScript("input.js", "1")
+	var stopped *InterruptedError
+	require.ErrorAs(t, err, &stopped)
+	r.ClearInterrupt()
+	value, err := r.EvalScript("input.js", "1")
+	require.NoError(t, err)
+	assert.Equal(t, 1.0, value.AsNumber())
+}
 
 // starve leaves fn no registers, so every register operand it has is past
 // its window.
