@@ -944,6 +944,32 @@ func sumsqKernel() kernel {
 
 func TestSumsq(t *testing.T) { runKernel(t, sumsqKernel(), false) }
 
+// A widened header accepts a double counter. Even if the increment
+// saw only int32 results, crossing the int32 boundary needs no exit.
+func TestWidenedCounter(t *testing.T) {
+	fn := compileJS(t, `function f(n, i) { for (; i < n; i++) {} return i; }`, "f")
+	fb := &feedback{fn: fn, kinds: map[int]opt.Kinds{0: opt.KDouble, 1: opt.KDouble},
+		result: map[int]opt.Kinds{}, edges: 100000}
+	for pc := 0; pc < len(fn.Code); pc += 1 + bytecode.DecodeOp(fn.Code[pc]).ExtraWords() {
+		if bytecode.DecodeOp(fn.Code[pc]) == bytecode.Inc {
+			fb.result[pc] = opt.KInt32
+		}
+	}
+	if len(fb.result) != 1 {
+		t.Fatal("expected one increment")
+	}
+	r, c := region(t, fn, fb, testOptions())
+	defer c.Free()
+	s := exectest.NewSession()
+	s.Frames[0], s.Frames[1] = num(2147483649.25), num(2147483647)
+	interpPrologue(t, fn, s, r.EntryPC)
+	s.Ctx.Fuel = 0 // force a write-back and reload across the boundary
+	pc, _ := runToRet(t, fn, s, r, c)
+	if got := s.Frames[bytecode.DecodeA(fn.Code[pc])]; got != num(2147483650) {
+		t.Fatalf("counter = %v", got)
+	}
+}
+
 // globals: a loop that reads a global number and a global array and
 // writes a global, as Crypto's and DeltaBlue's loops do.
 const globSrc = `

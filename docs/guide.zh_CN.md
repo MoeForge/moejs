@@ -25,7 +25,7 @@
 
 ### 内存
 
-在 `ReleaseCallData` 之前，运行时会保留每个请求的输入和输出。输入是 `ParseJSON` 复制的那份文本，对 `FromGo` 来说则是宿主自己的 Go 值，
+在 `ReleaseCallData` 之前，运行时会保留每个请求的输入和输出。输入是 `ParseJSON` 解析出的值及其字符串数据，对 `FromGo` 来说则是宿主自己的 Go 值，
 运行时只引用它们，不复制。例外是 `json.RawMessage`，`FromGo` 会复制它的文本，以及 `FromGo` 通过 `json.Marshal` 文本转换的类型。所以活跃堆
 随同时处理的请求数乘以单个请求的大小增长，宿主自己为每个请求保留的数据还要另算。`ParseJSONString`，以及对宿主的 map、切片和字符串调用
 `FromGo`，都不会复制输入里不含转义的 ASCII 字符串，比如 base64 数据。非 ASCII 或不短于 64 KiB 的 Go 字符串先保留 UTF-8 原文，非 ASCII 或带转义的 JSON 字符串也同样先保留 JSON 原文。
@@ -91,7 +91,7 @@ promise 任务，否则脚本捕获之后可以继续分配。分配前就知道
 两次测量之间计的是分配量：在运行时测量之前，请求释放的内存不会扣除。计入的有对象、对象属性和元素增长出来的存储、字符串、
 `Map` 和 `Set` 的表、缓冲区、`BigInt` 结果、闭包的环境，以及 `eval` 和 `Function` 编译出的代码，各按向 Go 分配器申请的大小大致计算。
 rope（两个长字符串拼接的结果）先计它的节点，读取并展平时再计它的内容。`FromGo` 计入它为宿主的 map 和切片建立的包装，但不计宿主的 Go
-值本身，因为它直接引用而不复制；`ParseJSON` 计入它复制的文本。几个大小有界的内部缓存不计入，解释器的寄存器栈也不计入：调用深度限制约束它的大小，`ReleaseCallData` 会收缩它。计数与请求实际分配的量相差在一个不大的倍数内，
+值本身，因为它直接引用而不复制；`ParseJSON` 计入它复制的字符串数据。几个大小有界的内部缓存不计入，解释器的寄存器栈也不计入：调用深度限制约束它的大小，`ReleaseCallData` 会收缩它。计数与请求实际分配的量相差在一个不大的倍数内，
 设置上限时要留出余量。
 
 准备工作不计入第一次请求：`Load` 和 `SetGlobal` 属于准备工作，成功时都会在结束前重置计数（`Load` 返回 `ErrModulePending` 时也会）。
@@ -451,7 +451,7 @@ res, err := rt.CallFunction(fn, moejs.Undefined(), arg)
 
 ### 传入 JSON
 
-`ParseJSON(b)` 对这些字节执行 `JSON.parse`，适合宿主以 JSON 形式保存的参数，比如存下的任务数据或请求体。它会先把字节复制成字符串，所以它返回后
+`ParseJSON(b)` 对这些字节执行 `JSON.parse`，适合宿主以 JSON 形式保存的参数，比如存下的任务数据或请求体。它直接读取字节，只复制需要保留的字符串数据，返回后
 宿主就可以复用这些字节。
 
 `ParseJSONString(s)` 解析一个字符串，字符串是有效的 UTF-8 时不做这次复制，结果里的字符串可能和 `s` 共用内存。宿主以 `[]byte` 持有
@@ -467,7 +467,7 @@ JavaScript 没有读取过的 `json.RawMessage` 由 `ToGo` 返回为一个带有
 `json.RawMessage` 的类型化容器，比如 `[]json.RawMessage`、`map[string]json.RawMessage`、`*json.RawMessage` 或结构体字段，和其他类型一样
 经过 `json.Marshal`，并立即解析。
 
-钩子一定会读取的文本用 `ParseJSON` 或 `ParseJSONString` 更省：它们只解析一次，`ParseJSON` 也只复制一次。`json.RawMessage` 先复制并检查
+钩子一定会读取的文本用 `ParseJSON` 或 `ParseJSONString` 更省：它们只解析一次。`json.RawMessage` 先复制并检查
 文本，钩子读取时才解析，所以适合钩子不一定读取的文本。
 
 ### 读出 Go 值
@@ -557,9 +557,9 @@ Go 值，跳过文本和字符串复制。其他值，比如带 `toJSON` 的值�
 
 ### 请求之后还要保留的字符串
 
-`ToGo`、`Unmarshal` 和 `ToGoInto` 从 `ParseJSON` 或 `ParseJSONString` 生成的值或 `json.RawMessage` 参数里返回的字符串，可能和解析的文本
+`ToGo`、`Unmarshal` 和 `ToGoInto` 从 `ParseJSONString` 生成的值或 `json.RawMessage` 参数里返回的字符串，可能和解析的文本
 （对 `ParseJSONString` 来说是宿主的字符串，对 `json.RawMessage` 来说是运行时复制的那份文本）共用内存，并让整段文本一直存活。对字符串值
-调用 `String()` 得到的字符串也是这样。宿主要长期保留的字符串，先用 `strings.Clone` 复制一份。
+调用 `String()` 得到的字符串也是这样。宿主要长期保留的字符串，先用 `strings.Clone` 复制一份。`ParseJSON` 返回的字符串不会让输入缓冲区一直存活。
 
 ### 嵌套深度
 
@@ -1285,8 +1285,8 @@ JIT 不支持启用 hardened runtime 的 macOS 应用和 iOS。
 每个进程映射的机器码内存上限为 256 MiB，没有单独的已编译函数数量上限，
 也没有公开的内存上限设置。template tree 被回收时释放机器码。
 编译后的 frame 最多支持 256 个寄存器，每个函数最多有 16 个 D region。
-设置了内存限制的 runtime 不进入 D region。阈值过低时，编译开销可能超过
-执行节省的时间，尤其是只运行一次的脚本。
+设置内存限制后，D 层仍可优化热点循环。JIT 会禁用对象池，由 Go 逐次计入
+分配的内存。阈值过低时，编译开销可能超过执行节省的时间，尤其是只运行一次的脚本。
 
 V8 suite v7，测量会话始于 2026-11-29：单核，3 轮，保留每个配置总分居中的那轮。
 默认解释器得分 **1,442**，baseline JIT **2,486（1.72×）**，

@@ -146,8 +146,8 @@ type jitExit struct {
 
 // jitLight is a light helper: the Go part of an instruction that runs no
 // JavaScript, throws nothing, reads no frame register but the values it
-// gets, and does not measure the realm's memory (the session calls it only
-// while the realm has no memory limit). The session runs it without
+// gets, and does not measure the realm's memory. Under a memory limit
+// only helpers marked noCharge may run. The session runs them without
 // publishing the native frames to Go's readers (the frame table, the
 // registers in the interpreter's stack) and without rebuilding the
 // context, so it may not change what the context caches either: r.ic, the
@@ -250,12 +250,13 @@ type jitSite struct {
 	// extra word (0 when it has none) and the template's meta (constants
 	// and keys; code is per template, so the meta is the code's own). A
 	// Call's call exit has the word too (jitCallBuiltin).
-	light  jitLight
-	lightW jitLightWide // instead of light: a wide light exit
-	out    int16
-	full   uint8
-	w, x   uint32
-	meta   *funcMeta
+	light    jitLight
+	lightW   jitLightWide // instead of light: a wide light exit
+	out      int16
+	full     uint8
+	noCharge bool // the light helper cannot allocate JS memory or trigger a measurement, even on refusal
+	w, x     uint32
+	meta     *funcMeta
 }
 
 // PC returns the pc of the instruction being lowered.

@@ -244,7 +244,6 @@ These run, with a result that differs from the specification:
   the others): they block the loop inside JavaScript, between an `OnWake`
   and the next `OnIdle` of `eventloop.Options`, so a host's watchdog counts
   the time they wait for the file system
-- `ParseJSON` straight from the bytes (it copies them into a string first)
 - Source maps
 - The outcome of a module's top-level `await` that settles after `Load`
   returned `ErrModulePending`, as with the `eventloop` package: the

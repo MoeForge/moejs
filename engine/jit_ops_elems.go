@@ -71,28 +71,7 @@ func jitGetElem(L *Lower) bool {
 	m.Bind(done)
 	m.Defer(func() {
 		m.Bind(named)
-		// Object.keys yields atom keys. Walk a short own-property shape
-		// chain without interning or calling getters. Exotic objects,
-		// dictionaries, pending properties and other keys use Go.
-		m.BranchCmpMemImm(masm.Ne, w8, joMem(r0, joObjClass), int64(ClassObject), miss)
-		m.BranchTestMemImm(masm.NonZero, w8, joMem(r0, joObjFlags), int64(flagDict|flagHasLazy), miss)
-		L.LoadReg(r2, r3, c)
-		m.BranchCmpImm(masm.Ne, w64, r3, int64(tagString), miss)
-		m.BranchCmpMemImm(masm.Eq, w32, joMem(r2, jitStrAtom), 0, miss)
-		m.Load(w64, r4, joMem(r0, joObjShape))
-		m.BranchCmpMemImm(masm.Ne, w8, joMem(r4, int32(unsafe.Offsetof(Shape{}.noFill))), 0, miss)
-		found := m.NewLabel()
-		for range 8 {
-			m.BranchCmpImm(masm.Eq, w64, r4, 0, miss)
-			m.BranchCmpMem(masm.Eq, w64, joMem(r4, joShapeKey), r2, found)
-			m.Load(w64, r4, joMem(r4, joShapeParent))
-		}
-		m.Jump(miss)
-		m.Bind(found)
-		m.BranchCmpMemImm(masm.Ne, w64, joMem(r4, joShapeKey+8), int64(tagString), miss)
-		m.BranchTestMemImm(masm.NonZero, w8, joMem(r4, joShapeAttrs), int64(attrAccessor|attrLazy), miss)
-		m.Load(w32, r5, joMem(r4, joShapeSlot))
-		m.ShlImm(w64, r5, r5, 4)
+		joAtomSlot(L, c, false, miss, miss)
 		m.Load(w64, r4, joMem(r0, joObjSlots))
 		m.LoadPair(r6, r7, masm.MemIdx(r4, r5, 1, 0))
 		L.StoreReg(a, r6, r7)
@@ -105,6 +84,45 @@ func jitGetElem(L *Lower) bool {
 		m.Jump(done)
 	})
 	return true
+}
+
+// joAtomSlot looks up an atom (Object.keys hands these out) in the
+// short own-property chain of R0. On success R5 holds the byte offset of
+// a data slot. Only reaching the root proves absence, never exhausting
+// the walk. A numeric string cannot hit a named slot, but the add must
+// still check for one. A denormal can have tagString's bits.
+func joAtomSlot(L *Lower, key int, write bool, absent, miss masm.Label) {
+	m := L.A
+	m.BranchCmpMemImm(masm.Ne, w8, joMem(r0, joObjClass), int64(ClassObject), miss)
+	if write {
+		const mask = flagExtensible | flagFrozen | flagSealed | flagDict | flagHasLazy | flagShared | flagIsPrototype
+		m.Load(w8, r4, joMem(r0, joObjFlags))
+		m.AndImm(w32, r4, r4, int64(mask))
+		m.BranchCmpImm(masm.Ne, w32, r4, int64(flagExtensible), miss)
+	} else {
+		m.BranchTestMemImm(masm.NonZero, w8, joMem(r0, joObjFlags), int64(flagDict|flagHasLazy), miss)
+	}
+	L.LoadReg(r2, r3, key)
+	m.BranchCmpImm(masm.Ne, w64, r3, int64(tagString), miss)
+	m.BranchCmpImm(masm.Eq, w64, r2, 0, miss)
+	m.BranchCmpMemImm(masm.Eq, w32, joMem(r2, jitStrAtom), 0, miss)
+	m.Load(w64, r4, joMem(r0, joObjShape))
+	m.BranchCmpMemImm(masm.Ne, w8, joMem(r4, int32(unsafe.Offsetof(Shape{}.noFill))), 0, miss)
+	found := m.NewLabel()
+	for range 8 {
+		m.BranchCmpImm(masm.Eq, w64, r4, 0, absent)
+		m.BranchCmpMem(masm.Eq, w64, joMem(r4, joShapeKey), r2, found)
+		m.Load(w64, r4, joMem(r4, joShapeParent))
+	}
+	m.Jump(miss)
+	m.Bind(found)
+	m.BranchCmpMemImm(masm.Ne, w64, joMem(r4, joShapeKey+8), int64(tagString), miss)
+	m.BranchTestMemImm(masm.NonZero, w8, joMem(r4, joShapeAttrs), int64(attrAccessor|attrLazy), miss)
+	if write {
+		m.BranchTestMemImm(masm.Zero, w8, joMem(r4, joShapeAttrs), int64(attrWritable), miss)
+	}
+	m.Load(w32, r5, joMem(r4, joShapeSlot))
+	m.ShlImm(w64, r5, r5, 4)
 }
 
 // joTypedElem branches to miss unless obj (R0) is a typed array whose
@@ -270,16 +288,16 @@ func jitGetElemRef(L *Lower) bool {
 // place; a typed array's element takes a Number in place (Float64: its
 // bits; the integer kinds: the low bits of ToInt32, which are those of
 // ToUint32 that numberToRaw stores; Uint8Clamped: clamped and rounded to
-// even). Every other case is run's call of setElemSlow, which the
+// even). Atom keys on ordinary objects use joAtomSlot. Every other case is run's call of setElemSlow, which the
 // template's ExitHelper makes (jitSetElemSlow; for a typed array and a
 // Number key that is typedArraySetNumber, run's own call there).
 func jitSetElem(L *Lower) bool {
 	a, b, c := L.A8(), L.B8(), L.C8()
 	m := L.A
-	typed, done := m.NewLabel(), m.NewLabel()
+	typed, done, named := m.NewLabel(), m.NewLabel(), m.NewLabel()
 	miss := L.ExitHelperAt(jitSetElemSlow, []int{a, b, c}, nil, done)
 	joGuardObject(L, r0, r1, a, miss)
-	joIndex(L, r2, b, miss)
+	joIndex(L, r2, b, named)
 	m.BranchCmpMemImm(masm.Ne, w8, joMem(r0, joObjClass), int64(ClassArray), typed)
 	m.BranchCmpMem(masm.BelowEq, w32, joMem(r0, joElemN), r2, miss)
 	m.BranchTestMemImm(masm.NonZero, w8, joMem(r0, joObjFlags), int64(flagFrozen|flagShared|flagHasLazy), miss)
@@ -298,12 +316,41 @@ func jitSetElem(L *Lower) bool {
 	}, done)
 	joStoreValue(L, r5, r6, r7, r8, marking)
 	m.Bind(done)
+	add := L.ExitWideAt(jitAddElemLight, -1, jitSetElemSlow, []int{a, b, c}, nil, done)
+	slotMarking := L.ExitLightAt(jitStoreSlotLight, -1, jitSetElemSlowACB, []int{a, c, b}, func() { L.SetArg(0, r5) }, done)
 	m.Defer(func() {
+		m.Bind(named)
+		joAtomSlot(L, b, true, add, miss)
+		m.Load(w64, r4, joMem(r0, joObjSlots))
+		m.Add(w64, r4, r4, r5)
+		L.LoadReg(r6, r7, c)
+		joStoreValue(L, r4, r6, r7, r8, slotMarking)
+		m.Jump(done)
 		m.Bind(typed)
 		joTypedWrite(L, c, miss)
 		m.Jump(done)
 	})
 	return true
+}
+
+// jitAddElemLight adds an absent named key to an extensible, non-prototype
+// object (joAtomSlot). Recheck the prototype on every add, including on
+// shape transition hits. Only a plain chain ending at the first prototype
+// can take this path, so the probe cannot invoke traps or resolve lazy
+// properties. addNamed grows the slots and uses Go's write barriers.
+func jitAddElemLight(r *Realm, _ *jitSite, in jitLightWideIn) (Value, bool) {
+	o := in.In[0].AsObject()
+	key := r.KeyFromString(in.In[1].AsString())
+	if key.IsIndex() {
+		return Value{}, false
+	}
+	if p := o.Proto(); p != nil {
+		if p.class != ClassObject || p.flags&flagHasLazy != 0 || p.Proto() != nil || !protoChainAdds(p, key) {
+			return Value{}, false
+		}
+	}
+	o.addNamed(r, key, propCell{value: in.In[2], attrs: attrDefault})
+	return Value{}, true
 }
 
 // jitSetElemSlow finishes SetElem A B C past the template's paths:

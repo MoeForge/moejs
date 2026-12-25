@@ -22,7 +22,7 @@ import (
 // MOEJS_JIT_WBEXIT=1 the pool is not used then (convention 6).
 //
 // Every other case leaves through the ExitOp, where Go allocates as run
-// does: a realm with a memory limit (ctx.memLim: Go charges each object
+// does: a realm with a memory limit (poolOK is clear: Go charges each object
 // when it makes it, which charging the pool at refill time is not), the
 // collector marking with the barrier log full, an empty pool, a pooled
 // object with less room than the instruction asks for, a hint or a
@@ -63,7 +63,7 @@ var _ [0]struct{} = [unsafe.Sizeof(Shape{}.count) - 4]struct{}{}
 // under MOEJS_JIT_WBEXIT=1 while the collector marks (convention 6;
 // otherwise joPoolTake logs the object's first stores then). Clobbers tmp.
 func joPoolGuards(L *Lower, tmp masm.Reg, miss masm.Label) {
-	L.A.BranchCmpMemImm(masm.Ne, w64, L.Ctx(jitCtxMemLim), 0, miss)
+	L.A.BranchCmpMemImm(masm.Eq, w64, L.Ctx(jitCtxPoolOK), 0, miss)
 	if !jitWBBuffered() {
 		L.BranchWB(tmp, miss)
 	}

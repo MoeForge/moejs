@@ -366,9 +366,10 @@ macOS applications and iOS are unsupported by the JIT.
 Mapped code memory is capped at 256 MiB per process, with no separate
 compiled-function count cap or public setting for the memory cap. Code is
 released when its template tree is collected. Compiled frames support up
-to 256 registers and each function has at most 16 D regions. A runtime
-with a memory limit does not enter D regions. Low thresholds can spend
-more time compiling than they save, especially when scripts run once.
+to 256 registers and each function has at most 16 D regions. With a
+memory limit, tier D can still optimize hot loops. The JIT disables its
+object pool so Go charges each allocation. Low thresholds can spend more
+time compiling than they save, especially when scripts run once.
 
 V8 suite v7, session started on 2026-11-29: single core, 3 rounds, keeping each
 configuration's run with the median total. The default interpreter scored

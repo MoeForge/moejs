@@ -267,6 +267,8 @@ func (u *jitUnitRealm) native(t *testing.T, p *jitUnitProg, regs []Value) (out [
 		}
 		if lz := r.lazy; lz != nil && lz.mem != nil {
 			ctx.memLim = 1
+		} else {
+			ctx.poolOK = 1
 		}
 		ctx.exit = jitExitNone
 		var st masmtest.State
@@ -284,8 +286,7 @@ func (u *jitUnitRealm) native(t *testing.T, p *jitUnitProg, regs []Value) (out [
 		exit := ctx.exit
 		if exit == jitExitLight {
 			// The session's light exit (jitLightRun): the light helper on
-			// the values, without a memory limit; its full exit when it
-			// declines.
+			// the values when allowed, its full exit when it declines.
 			s := &p.L.sites[ctx.site]
 			in := jitLightWideIn{Arg: ctx.arg[0], Fn: u.fn, This: Undefined()}
 			if fd != nil {
@@ -303,7 +304,7 @@ func (u *jitUnitRealm) native(t *testing.T, p *jitUnitProg, regs []Value) (out [
 					return s.light(r, s, frame[1+int(s.regs[0])], frame[1+int(s.regs[1])], in.Arg, in.ICBase)
 				}
 			}
-			if ctx.memLim == 0 {
+			if ctx.memLim == 0 || s.noCharge {
 				if v, ok := light(r, s, in); ok {
 					if s.out >= 0 {
 						frame[1+int(s.out)] = v
@@ -993,6 +994,12 @@ function mk(i) {
 }`},
 	{name: "GetElemRef-alias", op: bytecode.GetElemRef, a: 2, b: 1, c: 2, x: 3, regs: 4, steps: 20, hit: true, exit: true, src: `
 function mk(i) { return [0, [10, 20], "old", [0, 1, 2, "0"][i % 4]]; }`},
+	{name: "SetElem-atom", op: bytecode.SetElem, a: 0, b: 1, c: 2, stores: 3, regs: 3, steps: 96, hit: true, exit: true, helper: true, src: `
+var k = Object.keys({name: 1})[0];
+function mk(i) {
+  var o = [{name: 0}, {name: {}, b: 2}, {}, Object.freeze({name: 1}), Object.seal({name: 2}), {name: 1,b:2,c:3,d:4,e:5,f:6,g:7,h:8}];
+  return [o[i % o.length], k, i % 4 < 2 ? {i:i} : i];
+}`},
 	{name: "SetElem", op: bytecode.SetElem, a: 0, b: 1, c: 2, stores: 3, regs: 3, steps: 23 * 7 * 12, hit: true, exit: true, src: jitUnitElemObjs + `
 var K = [0, 2, 3, -1, 1.5, "1", -0];
 var W = [7, -1, 256, 3.7, -3.7, NaN, -0, 1e10, 4294967301, "9", undefined, {o: 1}];

@@ -194,7 +194,7 @@ func fromGoBase(t reflect.Type) reflect.Type {
 // nowhere to return one to. Its allocation waits as JSONParseGoString's
 // does.
 func (r *Realm) parseQuiet(text string) (Value, error) {
-	p := jsonParser{r: r, quiet: true}
+	p := jsonParser{r: r, mode: jsonQuiet}
 	if isASCII(text) || utf8.ValidString(text) {
 		p.knownUTF8 = true
 		return p.parseText(text, nil)

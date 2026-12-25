@@ -641,19 +641,15 @@ func (rt *Runtime) FromGo(v any) (Value, error) {
 
 // ParseJSON is JSON.parse of b. Nesting deeper than 10,000 arrays and
 // objects (engine.MaxToGoDepth) is a RangeError that wraps ErrTooDeep. It
-// parses a copy of b, so the host may reuse b once it returns; for a large
-// text, ParseJSONString saves the copy.
+// reads b directly and copies the string data it keeps. The host may
+// reuse b as soon as ParseJSON returns.
 func (rt *Runtime) ParseJSON(b []byte) (Value, error) {
-	if err := rt.realm.ChargeMemory(len(b)); err != nil {
-		return engine.Undefined(), err
-	}
-	return rt.realm.JSONParseGoString(string(b))
+	return rt.realm.JSONParseBytes(b)
 }
 
-// ParseJSONString is ParseJSON of s without the copy when s is valid UTF-8
-// (other text is converted first, by both): the strings of the result, and
-// the Go strings ToGo, Unmarshal, ToGoInto and Value.String give for them,
-// may share s's memory, as ParseJSON's share its copy, and keep it alive.
+// ParseJSONString is ParseJSON of s. When s is valid UTF-8 the strings of
+// the result, and the Go strings ToGo, Unmarshal, ToGoInto and Value.String
+// give for them, may share s's memory and keep it alive.
 //
 // A host that holds the text as a []byte may pass
 // unsafe.String(unsafe.SliceData(b), len(b)) if it never modifies b while
@@ -695,10 +691,9 @@ func (rt *Runtime) Get(v Value, key string) (res Value, err error) {
 // array or object, and a nil map to null. A getter or trap that throws, a
 // revoked proxy, or nesting deeper than 10,000 containers
 // (engine.MaxToGoDepth, a RangeError that wraps ErrTooDeep) is returned as
-// the error. The Go string of an ASCII
-// string is the one v holds: for a value ParseJSON or ParseJSONString
-// produced it may share the parsed text and keep it alive; strings.Clone
-// what is kept.
+// the error. The Go string of an ASCII string is the one v holds. For
+// a value ParseJSONString produced it may keep the parsed text alive.
+// Use strings.Clone for strings kept beyond the request.
 func (rt *Runtime) ToGo(v Value) (out any, err error) {
 	r := rt.realm
 	defer rt.guard(&err, r.CallState(), len(rt.argStack))

@@ -58,11 +58,7 @@ func init() {
 func jitBinaryFloat(L *Lower) bool {
 	m := L.A
 	done := m.NewLabel()
-	h, light := jitArithSlow, jitArithLight
-	if L.Op() == bytecode.Add {
-		h, light = jitAddSlow, jitAddLight
-	}
-	miss := L.ExitLightAt(light, L.A8(), h, []int{L.B8(), L.C8()}, nil, done)
+	miss := jitArithExit(L, done)
 	joGuardScalar(L, f0, L.B8(), miss)
 	joGuardScalar(L, f1, L.C8(), miss)
 	switch L.Op() {
@@ -79,6 +75,18 @@ func jitBinaryFloat(L *Lower) bool {
 	joStoreNumber(L, L.A8(), f0)
 	m.Bind(done)
 	return true
+}
+
+// jitArithExit lets the numeric helper run without publication under a
+// memory limit. Add can concatenate strings and charge their storage.
+func jitArithExit(L *Lower, done masm.Label) masm.Label {
+	regs := []int{L.B8(), L.C8()}
+	if L.Op() == bytecode.Add {
+		return L.ExitLightAt(jitAddLight, L.A8(), jitAddSlow, regs, nil, done)
+	}
+	s := L.lightSite(jitArithLight, L.A8(), jitExitHelper, jitArithSlow, regs, done)
+	s.noCharge = true
+	return L.lightExitAt(s, nil)
 }
 
 // jitAddSlow finishes Add A B C past its scalar sum, as run does: two
@@ -160,7 +168,7 @@ func jitArithSlow(r *Realm, x *jitExit) error {
 func jitMod(L *Lower) bool {
 	m := L.A
 	done := m.NewLabel()
-	miss := L.ExitLightAt(jitArithLight, L.A8(), jitArithSlow, []int{L.B8(), L.C8()}, nil, done)
+	miss := jitArithExit(L, done)
 	joGuardScalar(L, f0, L.B8(), miss)
 	joGuardScalar(L, f1, L.C8(), miss)
 	m.BranchConvertDoubleToInt32(r2, f0, miss, false)

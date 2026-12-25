@@ -34,7 +34,7 @@ import (
 // long JavaScript string it escapes, which Unmarshal, copying no string,
 // does not. After an error of json.Unmarshal (a value target's type
 // rejects) or an interrupt, target may hold part of v, as with
-// json.Unmarshal. A string of a value ParseJSON or ParseJSONString
+// json.Unmarshal. A string of a value ParseJSONString
 // produced may share the parsed text and keep it alive for as long as the
 // host holds it: strings.Clone a string kept beyond the request.
 func (rt *Runtime) Unmarshal(v Value, target any) (err error) {
@@ -75,7 +75,7 @@ func (rt *Runtime) Unmarshal(v Value, target any) (err error) {
 // called; an argument FromGo converted that JavaScript has not modified is
 // its Go value as json.Marshal writes it (a nil slice as null). No
 // interrupt is observed, as ToGo observes none for such a value. A string
-// of a value ParseJSON or ParseJSONString produced may share the parsed
+// of a value ParseJSONString produced may share the parsed
 // text and keep it alive for as long as the host holds it: strings.Clone a
 // string kept beyond the request.
 func (rt *Runtime) ToGoInto(v Value, target any) error {

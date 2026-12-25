@@ -37,8 +37,8 @@ not change while the module keeps it.
 ### Memory
 
 Until `ReleaseCallData`, a runtime keeps each request's input and output.
-The input is the copy of the text that `ParseJSON` makes, or for `FromGo`
-the host's own Go values, which it refers to rather than copies. The
+For `ParseJSON` the input is the parsed values and their string data.
+For `FromGo` it is the host's own Go values, which the runtime references. The
 exceptions are a `json.RawMessage`, whose text `FromGo` copies, and the
 types it converts from their `json.Marshal` text. The live heap therefore
 grows with the number of requests in flight times the size of one request,
@@ -168,7 +168,7 @@ allocator for. A rope, the result of joining two
 long strings, counts its node, and its units once it is read and flattened.
 `FromGo` counts the wrappers it makes for the host's maps and slices but not
 the host's Go values, which it refers to without copying; `ParseJSON`
-counts its copy of the text. A few internal caches of bounded size are not
+counts the string data it copies. A few internal caches of bounded size are not
 counted. The interpreter's register stack and frame table count as they
 grow, so a deep recursion with many locals stops at the limit;
 `ReleaseCallData` trims them. Expect the count to run within a small factor of what the request
@@ -749,8 +749,9 @@ namespace of functions as a `map[string]any` of `NativeFunc` values.
 ### JSON in
 
 `ParseJSON(b)` runs `JSON.parse` on the bytes. Use it for arguments the host
-holds as JSON, such as stored task data or a request body. It copies the
-bytes into a string first, so the host can reuse them once it returns.
+holds as JSON, such as stored task data or a request body. It reads the
+bytes directly and copies the string data it keeps. The host can reuse
+the buffer as soon as the call returns.
 
 `ParseJSONString(s)` parses a string without that copy when it is valid
 UTF-8, and strings in the result can share the memory of `s`. A host that
@@ -776,7 +777,7 @@ Typed containers of `json.RawMessage`, such as `[]json.RawMessage`,
 through `json.Marshal` like any other type, and are parsed at once.
 
 `ParseJSON` and `ParseJSONString` are the cheaper choice for a text the hook
-always reads: they parse the text once, and `ParseJSON` copies it once. A
+always reads. Both parse the text once. A
 `json.RawMessage` copies and checks the text, and parses it only when the
 hook reads it, so it pays off for a text the hook may not read.
 
@@ -923,11 +924,11 @@ at the same cost.
 ### Strings kept after the request
 
 Strings that `ToGo`, `Unmarshal` and `ToGoInto` return from a value
-`ParseJSON` or `ParseJSONString` produced, or from a `json.RawMessage`
-argument, can share memory with the parsed text (for `ParseJSONString`, the
-host's string; for a `json.RawMessage`, the runtime's copy of it) and keep
-it alive. So can `String()` of a string value. Call `strings.Clone` on the
-strings the host keeps.
+`ParseJSONString` produced, or from a `json.RawMessage` argument, can keep
+the entire parsed text alive. This is the host's string for
+`ParseJSONString` and the runtime's copy for `json.RawMessage`. So can
+`String()` of a string value. Call `strings.Clone` on the strings the host
+keeps. Strings from `ParseJSON` never keep the input buffer alive.
 
 ### Nesting
 
@@ -2099,9 +2100,10 @@ macOS applications and iOS are unsupported by the JIT.
 Mapped code memory is capped at 256 MiB per process, with no separate
 compiled-function count cap or public setting for the memory cap. Code is
 released when its template tree is collected. Compiled frames support up
-to 256 registers and each function has at most 16 D regions. A runtime
-with a memory limit does not enter D regions. Low thresholds can spend
-more time compiling than they save, especially when scripts run once.
+to 256 registers and each function has at most 16 D regions. With a
+memory limit, tier D can still optimize hot loops. The JIT disables its
+object pool so Go charges each allocation. Low thresholds can spend more
+time compiling than they save, especially when scripts run once.
 
 V8 suite v7, session started on 2026-11-29: single core, 3 rounds, keeping each
 configuration's run with the median total. The default interpreter scored

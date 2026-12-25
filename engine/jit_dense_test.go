@@ -41,10 +41,10 @@ func TestJITDenseCode(t *testing.T) {
 func testJITDenseCode(t *testing.T) {
 	const lib = `var A = [1, 2, 3, 4];
 function id(x) { return x; }
-function g(a, n) { var r = 0; for (var i = 0; i < n; i++) r += a.indexOf(3); return r; }
-function gj(a, n) { var r = 0; for (var i = 0; i < n; i++) { r += a.indexOf(3); id(i); } return r; }
+function g(a, n) { var r = 0; for (var i = 0; i < n; i++) r += a.lastIndexOf(3); return r; }
+function gj(a, n) { var r = 0; for (var i = 0; i < n; i++) { r += a.lastIndexOf(3); id(i); } return r; }
 function gp(n) { var b = []; for (var i = 0; i < n; i++) b.push(i); return b.length; }
-function gw(a, n) { var r = 0; for (var i = 0; i < n; i++) { var x = i * 3 + 1, y = x ^ (i << 2), z = (x + y) & 255; r += z + a.indexOf(3); } return r; }
+function gw(a, n) { var r = 0; for (var i = 0; i < n; i++) { var x = i * 3 + 1, y = x ^ (i << 2), z = (x + y) & 255; r += z + a.lastIndexOf(3); } return r; }
 function hg(n, m) { var r = 0; for (var k = 0; k < n; k++) r += g(A, m); return r; }
 `
 	for _, c := range []struct {
@@ -134,7 +134,7 @@ func TestJITDenseRegions(t *testing.T) {
 	saved := jitCfg
 	defer func() { jitCfg = saved }()
 	const lib = `var A = [1, 2, 3, 4];
-function g(a, n) { var r = 0; for (var i = 0; i < n; i++) r += a.indexOf(3); return r; }
+function g(a, n) { var r = 0; for (var i = 0; i < n; i++) r += a.lastIndexOf(3); return r; }
 function hg(n, m) { var r = 0, q = 1; for (var k = 0; k < n; k++) { r += g(A, m); q = (q * 3 + k) ^ (q >> 2); q = q & 1023; } return r + q; }
 `
 	codeOf := func(t *testing.T, r *Realm, name string) (*FunctionData, *jitFunc, *jitCode) {
@@ -214,7 +214,7 @@ function hg(n, m) { var r = 0, q = 1; for (var k = 0; k < n; k++) { r += g(A, m)
 		if tick := atomic.LoadInt64(&c.dense.tick); tick <= 0 {
 			t.Fatalf("g: tick %d: Go's look did not run", tick)
 		}
-		// The region's exits at indexOf kill it, its recompiles fail
+		// The region's exits at lastIndexOf kill it, its recompiles fail
 		// (side exits): with no region left, g is demoted.
 		run(t, r, "var s = 0; for (var k = 0; k < 400; k++) s += g(A, 200); s")
 		if !c.demoted() || live(c) != nil {

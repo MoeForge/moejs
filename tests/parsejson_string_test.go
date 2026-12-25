@@ -138,7 +138,7 @@ func newImageBodyRuntime(t testing.TB) (*moejs.Runtime, moejs.Hook) {
 
 // TestParseJSONStringNoCopy: ParseJSONString of a large text whose bytes
 // are mostly long strings allocates a small part of the text's size, where
-// ParseJSON allocates at least a copy of it.
+// ParseJSON copies the image data it retains.
 func TestParseJSONStringNoCopy(t *testing.T) {
 	body := imageBody(1<<20, 1<<20, 512<<10)
 	b := []byte(body)
@@ -163,7 +163,7 @@ func TestParseJSONStringNoCopy(t *testing.T) {
 	copied := perCall(func() (moejs.Value, error) { return rt.ParseJSON(b) })
 	shared := perCall(func() (moejs.Value, error) { return rt.ParseJSONString(body) })
 	t.Logf("text %d bytes; per call: ParseJSON %d bytes, ParseJSONString %d bytes", len(body), copied, shared)
-	assert.GreaterOrEqual(t, copied, uint64(len(body)))
+	assert.GreaterOrEqual(t, copied, uint64(2<<20+512<<10))
 	assert.Less(t, shared, uint64(len(body)/16))
 
 	v, err := rt.ParseJSONString(body)

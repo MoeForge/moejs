@@ -21,8 +21,9 @@ const (
 	// lazyWTF8 holds well-formed WTF-8 text that may encode lone UTF-16
 	// surrogates, which decoding preserves. Only jsonParser constructs it,
 	// after JSONParseGoString checked utf8.ValidString (falling back to
-	// FromGoString on invalid bytes) or String.wtf8 encoded a JS string's
-	// UTF-16 units; arbitrary Go strings may contain ill-formed bytes and
+	// FromGoString on invalid bytes), JSONParseBytes validated or repaired
+	// the literal, or String.wtf8 encoded a JS string's UTF-16 units.
+	// Arbitrary Go strings may contain ill-formed bytes and
 	// must use lazyText so decoding does not size them with wtf8Units.
 	lazyWTF8
 
@@ -189,8 +190,8 @@ type lazyStringBlock struct {
 	data  lazyStringData
 }
 
-// rootedLazyData is the data of a lazy string a parse under a memory limit
-// made (strLazyRooted): its share root, the parse's text, immutable after
+// rootedLazyData holds a lazy string's share root (strLazyRooted), the
+// original parse text or a chunk of owned bytes. It is immutable after
 // publication and reached through p, so it does not depend on where the
 // String header lives.
 type rootedLazyData struct {
@@ -239,8 +240,8 @@ func (s *String) isLazy() bool { return s.kind >= strLazy }
 
 func (s *String) lazyData() *lazyStringData { return (*lazyStringData)(s.p) }
 
-// rootedData is the rootedLazyData of a lazy string a parse under a
-// memory limit made, nil for any other.
+// rootedData returns the data of a lazy string with room for a share
+// root, nil for any other.
 func (s *String) rootedData() *rootedLazyData {
 	if s.flags&strLazyRooted != 0 {
 		return (*rootedLazyData)(s.p)

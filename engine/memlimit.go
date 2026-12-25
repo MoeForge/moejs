@@ -40,7 +40,7 @@ import (
 // where no builtin may hold what it made where the walk cannot reach it:
 // in interpreted code, and in the callbacks of the builtins that keep what
 // they build on the register stack or report it (memlive.go, remeasure).
-// While another builtin runs, or the host's ParseJSONString or FromGo, the
+// While another builtin runs, or the host's ParseJSON, ParseJSONString or FromGo, the
 // charges stand within a slack past the limit (half of what it leaves,
 // plus the one allocation that crosses that), and the interpreter measures
 // once the native returns or at its next frame entry, as the drain does

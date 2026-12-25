@@ -2,6 +2,7 @@ package engine
 
 import (
 	"math"
+	"math/bits"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -180,32 +181,34 @@ func (r *Realm) reviveJSONElement(o *Object, k PropertyKey, reviver Value, depth
 
 type jsonParser struct {
 	r *Realm
-	// src is valid UTF-8 shared with the caller (knownUTF8), or a WTF-8
-	// copy of a JS string's units, which may encode lone surrogates.
+	// src is borrowed bytes (jsonCopy), immutable UTF-8 or a WTF-8 copy
+	// of a JS string's units, which may encode lone surrogates.
 	src string
 	// short holds recent short literals by their raw contents (strSlot):
 	// repeated plain text, Unicode and escapes can share one String.
 	short [hostStrSlots]*String
 	pos   int
-	depth int
-	// work counts the values parsed (only its low bits are read). It is an
-	// int32 so that quiet shares its word: one word more in the parser
-	// costs about a quarter of an instruction per byte of a long text
-	// (ParseJSON of the multi-image bodies, 2.7 and 7.5 MiB: +2.4 % and
-	// +4.1 % instructions, GOGC=off).
-	work int32
-	// quiet: observe no interrupt (a parse for FromGo, which may run where
-	// no error can be returned, materializing a json.RawMessage).
-	quiet bool
-	// knownUTF8 applies to the whole src. Unescaped literals inherit this
-	// guarantee without another UTF-8 check; false means unknown, not invalid.
+	// A large byte parse can reuse longer literals too. The counters
+	// share a word to keep the parser the same size.
+	copies *jsonCopies
+	depth  uint16 // bounded by jsonMaxDepth
+	work   uint16 // only the low 12 bits of the value count are read
+	mode   uint8
+	// knownUTF8 holds for all retained literals. A byte parse checks
+	// and repairs their UTF-8 as it copies them.
 	knownUTF8 bool
 	// used is the largest length the value stack had when a container
-	// closed (closed), saturating; it shares the word of work and quiet.
+	// closed (closed), saturating at MaxUint16.
 	used  uint16
 	stack []Value
 	keys  []PropertyKey
 }
+
+const (
+	jsonQuiet uint8 = 1 << iota // FromGo materializing a json.RawMessage
+	jsonLimited
+	jsonCopy
+)
 
 // jsonStack is the stack a parse builds containers on: the values and keys
 // of the containers still open. A parse runs no JavaScript (a reviver runs
@@ -228,9 +231,9 @@ func (p *jsonParser) parse(text *String) (Value, error) {
 	return p.parseText(src, root)
 }
 
-// parseText parses src, UTF-8 or WTF-8; the strings of the result may alias
-// it. text is the String whose bytes src is (String.wtf8Root), nil for the
-// host's text or a working copy.
+// parseText may share src with the result unless jsonCopy is set. text is
+// the String whose bytes src is (String.wtf8Root), nil for the host's
+// text or a working copy.
 func (p *jsonParser) parseText(src string, text *String) (Value, error) {
 	p.src = src
 	l := p.r.lazyState()
@@ -243,7 +246,10 @@ func (p *jsonParser) parseText(src string, text *String) (Value, error) {
 		// made meanwhile waits (holding; a Go panic leaves it to
 		// RestoreCallState). The stacks' growth is charged as it goes
 		// (every), past the room the kept ones have.
-		m.shareText(src, text)
+		p.mode |= jsonLimited
+		if p.mode&jsonCopy == 0 {
+			m.shareText(src, text)
+		}
 		m.holding++
 		m.jsonVals, m.jsonKeys = cap(p.stack), cap(p.keys)
 	}
@@ -257,6 +263,10 @@ func (p *jsonParser) parseText(src string, text *String) (Value, error) {
 	}
 	l.json.keep(p.stack, p.keys, int(p.used))
 	if m := l.mem; m != nil {
+		if p.mode&jsonCopy != 0 && err == nil {
+			// Include the last growth since the 4096-value checkpoint.
+			err = p.every()
+		}
 		m.jsonText = nil
 		m.holding--
 	}
@@ -310,7 +320,7 @@ func (p *jsonParser) every() error {
 			m.jsonKeys = c
 		}
 	}
-	if p.quiet {
+	if p.mode&jsonQuiet != 0 {
 		return nil
 	}
 	return p.r.CheckInterrupt()
@@ -346,7 +356,8 @@ func wtf8FromUTF16(u []uint16) string {
 }
 
 func (p *jsonParser) skipWS() {
-	for p.pos < len(p.src) {
+	// In compact JSON the next byte is usually already a token.
+	for p.pos < len(p.src) && p.src[p.pos] <= ' ' {
 		switch p.src[p.pos] {
 		case ' ', '\t', '\n', '\r':
 			p.pos++
@@ -365,7 +376,7 @@ func (p *jsonParser) unexpected() error {
 		rn, _ := utf8.DecodeRuneInString(p.src[p.pos:])
 		tok = string(rn)
 	}
-	return p.r.SyntaxError("Unexpected token %s in JSON at position %d", tok, p.pos)
+	return p.r.SyntaxError("Unexpected token %s in JSON at position %d", tok, p.position(p.pos))
 }
 
 func (p *jsonParser) value() (Value, error) {
@@ -497,26 +508,31 @@ func (p *jsonParser) requireDigits() error {
 func (p *jsonParser) str() (*String, error) {
 	start := p.pos + 1
 	src := p.src
-	high := uint64(swarMSB)
-	for i := jsonScan(src, start, high); i < len(src); i = jsonScan(src, i+1, high) {
+	ascii := true
+	for i := jsonPlainEnd(src, start); i < len(src); i = jsonScan(src, i+1, 0) {
 		switch c := src[i]; {
 		case c == '"':
 			p.pos = i + 1
-			if high != 0 {
-				return p.plain(src[start:i]), nil
+			if ascii {
+				return p.plain(src[start:i])
 			}
-			return p.unescapedString(src[start:i]), nil
+			return p.unescapedString(src[start:i])
 		case c == '\\':
 			return p.strSlow(start, i)
 		case c < 0x20:
 			p.pos = i
-			return nil, p.r.SyntaxError("Bad control character in string literal in JSON at position %d", i)
+			return nil, p.r.SyntaxError("Bad control character in string literal in JSON at position %d", p.position(i))
 		}
-		high = 0 // not ASCII
+		ascii = false
 	}
 	p.pos = len(src)
-	return nil, p.r.SyntaxError("Unterminated string in JSON at position %d", len(src))
+	return nil, p.r.SyntaxError("Unterminated string in JSON at position %d", p.position(len(src)))
 }
+
+// jsonSimpleEscape accepts the escape letters JSON quoting writes.
+// A slash and a Unicode escape are valid too but cannot be copied
+// verbatim by the stringifier.
+var jsonSimpleEscape = [256]bool{'"': true, '\\': true, 'b': true, 'f': true, 'n': true, 'r': true, 't': true}
 
 // strSlow checks a string literal from the first escape at i without decoding
 // it. JSON syntax errors are reported during parsing, even if no one reads
@@ -529,55 +545,66 @@ func (p *jsonParser) strSlow(start, i int) (*String, error) {
 	// Count what the escapes save while syntax is checked, so that
 	// escapedString counts the units without scanning the escapes again.
 	saved, wide := 0, false
+scan:
 	for i < len(src) {
-		switch c := src[i]; {
-		case c == '"':
-			p.pos = i + 1
-			return p.escapedString(src[start:i], canCopyJSON, saved, wide), nil
-		case c < 0x20:
+		// At entry i points to the first escape. Each subsequent scan
+		// stops only for a quote, a backslash or a control character.
+		if src[i] != '\\' {
+			if src[i] == '"' {
+				p.pos = i + 1
+				return p.escapedString(src[start:i], canCopyJSON, saved, wide)
+			}
 			p.pos = i
-			return nil, p.r.SyntaxError("Bad control character in string literal in JSON at position %d", i)
-		case c == '\\':
+			return nil, p.r.SyntaxError("Bad control character in string literal in JSON at position %d", p.position(i))
+		}
+		i++
+		if i >= len(src) {
+			p.pos = i
+			return nil, p.unexpected()
+		}
+		switch esc := src[i]; {
+		case jsonSimpleEscape[esc]:
+			saved++
 			i++
-			if i >= len(src) {
-				p.pos = i
+		case esc == '/':
+			saved++
+			canCopyJSON = false
+			i++
+		case esc == 'u':
+			saved += 5
+			canCopyJSON = false
+			// A short suffix can still have four bytes after UTF-8
+			// repair. Its first invalid byte then fails the digit check.
+			if i+4 >= len(src) && (p.mode&jsonCopy == 0 || repairedLen(src[i+1:]) < 4) {
+				p.pos = len(src)
 				return nil, p.unexpected()
 			}
-			switch src[i] {
-			case '"', '\\', 'b', 'f', 'n', 'r', 't':
-				saved++
-				i++
-			case '/':
-				saved++
-				canCopyJSON = false
-				i++
-			case 'u':
-				saved += 5
-				canCopyJSON = false
-				if i+4 >= len(src) {
-					p.pos = len(src)
-					return nil, p.unexpected()
+			for k := 1; k <= 4; k++ {
+				d := digitValue(src[i+k])
+				if d < 0 || d >= 16 {
+					p.pos = i + k
+					return nil, p.r.SyntaxError("Bad Unicode escape in JSON at position %d", p.position(p.pos))
 				}
-				for k := 1; k <= 4; k++ {
-					d := digitValue(src[i+k])
-					if d < 0 || d >= 16 {
-						p.pos = i + k
-						return nil, p.r.SyntaxError("Bad Unicode escape in JSON at position %d", p.pos)
-					}
-				}
-				wide = wide || wideEscape(src, i+1)
-				i += 5
-			default:
-				p.pos = i
-				return nil, p.r.SyntaxError("Bad escaped character in JSON at position %d", i)
 			}
+			wide = wide || wideEscape(src, i+1)
+			i += 5
 		default:
-			i++
+			p.pos = i
+			return nil, p.r.SyntaxError("Bad escaped character in JSON at position %d", p.position(i))
+		}
+		// The runs between escapes are often only a few words. Scan
+		// them here so the counter and escape flags stay in registers.
+		for len(src)-i >= 8 {
+			if m := jsonSpecial(le64(src[i:]), 0); m != 0 {
+				i += bits.TrailingZeros64(m) >> 3
+				continue scan
+			}
+			i += 8
 		}
 		i = jsonScan(src, i, 0)
 	}
 	p.pos = len(src)
-	return nil, p.r.SyntaxError("Unterminated string in JSON at position %d", len(src))
+	return nil, p.r.SyntaxError("Unterminated string in JSON at position %d", p.position(len(src)))
 }
 
 // shortLazy finds the String this parse made for the short literal text
@@ -598,39 +625,45 @@ func (p *jsonParser) shortLazy(text string, mode lazyStringMode) (s *String, slo
 // unescapedString is the lazy WTF-8 String of a literal with no escapes and
 // a byte >= 0x80, a short repeat's if there is one (shortLazy). Under
 // knownUTF8 it records the source as valid UTF-8 without checking it again.
-func (p *jsonParser) unescapedString(text string) *String {
+func (p *jsonParser) unescapedString(text string) (*String, error) {
 	s, slot := p.shortLazy(text, lazyWTF8)
 	if s != nil {
-		return s
+		return s, nil
 	}
-	s = p.r.lazyStringSized(text, lazyWTF8, wtf8Units(text), true)
+	if p.mode&(jsonLimited|jsonCopy) != 0 {
+		return p.keepLazy(text, lazyWTF8, 0, true, slot)
+	}
+	s = newLazyStringSized(text, lazyWTF8, false, wtf8Units(text), true)
 	if p.knownUTF8 && s.isLazy() {
 		s.lazyData().facts.Store(factUTF8Valid)
 	}
 	if slot >= 0 {
 		p.short[slot] = s
 	}
-	return s
+	return s, nil
 }
 
 // escapedString is the lazy String of the escaped contents text, a short
 // repeat's if there is one (shortLazy); saved and wide are what strSlow
 // counted of the escapes.
-func (p *jsonParser) escapedString(text string, canCopyJSON bool, saved int, wide bool) *String {
+func (p *jsonParser) escapedString(text string, canCopyJSON bool, saved int, wide bool) (*String, error) {
 	mode := lazyJSONContents
 	if canCopyJSON {
 		mode = lazyJSONVerbatim
 	}
 	s, slot := p.shortLazy(text, mode)
 	if s != nil {
-		return s
+		return s, nil
+	}
+	if p.mode&(jsonLimited|jsonCopy) != 0 {
+		return p.keepLazy(text, mode, saved, wide, slot)
 	}
 	n, wide := jsonDecodedUnits(text, saved, wide)
-	s = p.r.lazyStringSized(text, mode, n, wide)
+	s = newLazyStringSized(text, mode, false, n, wide)
 	if slot >= 0 {
 		p.short[slot] = s
 	}
-	return s
+	return s, nil
 }
 
 // decodeJSONContents returns the String the contents src of a lazy string
@@ -779,6 +812,15 @@ func (p *jsonParser) key(s *Shape) (PropertyKey, *Shape, error) {
 	start := p.pos + 1
 	i := start
 	src := p.src
+	// Most names end in the first word. A non-ASCII byte, escape
+	// or control character still goes through the full string parser.
+	if len(src)-i >= 8 {
+		if m := jsonSpecial(le64(src[i:]), swarMSB); m != 0 {
+			i += bits.TrailingZeros64(m) >> 3
+		} else {
+			i += 8
+		}
+	}
 	for i < len(src) {
 		c := src[i]
 		if c == '"' {
@@ -788,7 +830,15 @@ func (p *jsonParser) key(s *Shape) (PropertyKey, *Shape, error) {
 					return child.key, child, nil
 				}
 			}
-			return p.r.KeyFromGoString(src[start:i]), nil, nil
+			// KeyFromGoString for a name already known to be ASCII.
+			name := src[start:i]
+			if index, ok := parseArrayIndex(name); ok {
+				return IndexKey(index), nil, nil
+			}
+			if p.mode == jsonCopy|jsonLimited && len(name) > maxSharedDataKey {
+				return p.longKey(name)
+			}
+			return StringKey(p.r.internASCII(name)), nil, nil
 		}
 		if c == '\\' || c < 0x20 || c >= 0x80 {
 			break
@@ -846,7 +896,6 @@ func (p *jsonParser) object() (Value, error) {
 	// are found differently from the others' (Shape.childNamed), and a call
 	// site of its own keeps their outcomes apart for the branch predictor.
 	s := shape
-	p.skipWS()
 	k, child, err := p.key(s)
 	for {
 		if err != nil {
@@ -1016,7 +1065,6 @@ func (p *jsonParser) array() (Value, error) {
 	}
 	base := len(p.stack)
 	for {
-		p.skipWS()
 		v, err := p.value()
 		if err != nil {
 			return Undefined(), err
@@ -1028,6 +1076,7 @@ func (p *jsonParser) array() (Value, error) {
 		}
 		if c := p.src[p.pos]; c == ',' {
 			p.pos++
+			p.skipWS()
 			continue
 		} else if c == ']' {
 			p.pos++

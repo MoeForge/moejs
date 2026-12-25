@@ -19,9 +19,9 @@ import "unsafe"
 // time the frame holds it, or forgets it when the session ends
 // (jitPool.release): the pool holds the objects of at most one session.
 //
-// The pool is off in a realm with a memory limit (ctx.memLim): Go charges
-// every object as it makes it, which a refill made ahead of the takes is
-// not. Everything that takes from it tests ctx.memLim first.
+// The pool is off in a realm with a memory limit. Both tiers check
+// ctx.poolOK before each take, even if the session filled its pool before
+// a host set the limit. Go charges each object as it makes it.
 //
 // Only the sessions of code with an allocation template take a pool
 // (jitCode.allocs), at their first entry, and fill it again when a
