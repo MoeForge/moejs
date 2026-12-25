@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -950,9 +951,10 @@ func (e *env) unlinkOp(c call, args []engine.Value) (engine.Value, error) {
 		}
 		info, err := f.stat(rel, true)
 		if err == nil && info.IsDir() {
-			// libuv on Windows fails with ERROR_ACCESS_DENIED: EPERM.
+			// libuv on Windows fails with ERROR_ACCESS_DENIED: EPERM,
+			// and Darwin unlink(2) on a directory returns EPERM.
 			err = syscall.EISDIR
-			if f.win32 {
+			if f.win32 || runtime.GOOS == "darwin" {
 				err = syscall.EPERM
 			}
 		}

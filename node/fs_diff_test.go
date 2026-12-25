@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -192,18 +193,109 @@ func realDir(t *testing.T) string {
 	return dir
 }
 
+// platformGolden adjusts only known Linux-vs-Darwin errno and mode
+// differences in the checked-in Linux golden file without suppressing
+// arbitrary errno values or real semantic regressions.
+func platformGolden(part string, cases map[string]any) map[string]any {
+	if runtime.GOOS != "darwin" {
+		return cases
+	}
+	out := make(map[string]any, len(cases))
+	for name, v := range cases {
+		if part == "write" && name == "unlink EISDIR" {
+			if m, ok := v.(map[string]any); ok {
+				if e, ok := m["err"].(map[string]any); ok && e["code"] == "EISDIR" {
+					out[name] = map[string]any{
+						"err": map[string]any{
+							"name":    "Error",
+							"code":    "EPERM",
+							"errno":   float64(-1),
+							"syscall": "unlink",
+							"path":    "dir2",
+							"message": "EPERM: operation not permitted, unlink 'dir2'",
+							"keys":    []any{"errno", "code", "syscall", "path"},
+						},
+					}
+					continue
+				}
+			}
+		}
+		if part == "write" && name == "copyFile EISDIR" {
+			if m, ok := v.(map[string]any); ok {
+				if e, ok := m["err"].(map[string]any); ok && e["code"] == "EISDIR" {
+					out[name] = map[string]any{
+						"err": map[string]any{
+							"name":    "Error",
+							"code":    "ENOTSUP",
+							"errno":   float64(-45),
+							"syscall": "copyfile",
+							"path":    "dir",
+							"dest":    "x",
+							"message": "ENOTSUP: operation not supported on socket, copyfile 'dir' -> 'x'",
+							"keys":    []any{"errno", "code", "syscall", "path", "dest"},
+						},
+					}
+					continue
+				}
+			}
+		}
+		out[name] = darwinAdjustValue(v)
+	}
+	return out
+}
+
+func darwinAdjustValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = darwinAdjustValue(e)
+		}
+		if out["code"] == "ELOOP" && out["errno"] == float64(-40) {
+			out["errno"] = float64(-62)
+		}
+		if out["code"] == "ENOTEMPTY" && out["errno"] == float64(-39) {
+			out["errno"] = float64(-66)
+		}
+		if out["isSymbolicLink"] == true && out["mode"] == float64(41471) {
+			out["mode"] = float64(41453)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = darwinAdjustValue(e)
+		}
+		return out
+	}
+	return v
+}
+
+func isCaseInsensitiveFS(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "DIR"))
+	return err == nil
+}
+
 func TestNodeDiffRead(t *testing.T) {
 	dir := realDir(t)
 	makeSpecTree(t, dir)
 	// With Write, so that access(W_OK) checks the mode as Node.js does.
 	got := runProbe(t, "read", dir, true)
-	compareCases(t, goldenCases(t)["read"], got, false)
+	want := platformGolden("read", goldenCases(t)["read"])
+	caseInsensitive := isCaseInsensitiveFS(dir)
+	if caseInsensitive {
+		want["glob DIR/*"] = map[string]any{"ok": []any{"DIR/a.txt", "DIR/sub"}}
+	}
+	compareCases(t, want, got, false)
 	if bin := os.Getenv("MOEJS_NODE"); bin != "" {
+		verOut, err := exec.Command(bin, "-v").Output()
+		require.NoError(t, err)
 		cmd := exec.Command(bin, "--no-warnings", "testdata/fsgen.mjs", "read", dir)
 		raw, err := cmd.Output()
 		require.NoError(t, err)
 		var live map[string]any
 		require.NoError(t, json.Unmarshal(raw, &live))
+		t.Logf("live read audit: os=%s/%s case_insensitive_fs=%v node=%s", runtime.GOOS, runtime.GOARCH, caseInsensitive, strings.TrimSpace(string(verOut)))
 		compareCases(t, live, got, true)
 	}
 }
@@ -212,5 +304,65 @@ func TestNodeDiffWrite(t *testing.T) {
 	dir := realDir(t)
 	makeSpecTree(t, dir)
 	got := runProbe(t, "write", dir, true)
-	compareCases(t, goldenCases(t)["write"], got, false)
+	compareCases(t, platformGolden("write", goldenCases(t)["write"]), got, false)
+	if bin := os.Getenv("MOEJS_NODE"); bin != "" {
+		verOut, err := exec.Command(bin, "-v").Output()
+		require.NoError(t, err)
+		cmd := exec.Command(bin, "--no-warnings", "testdata/fsgen.mjs")
+		raw, err := cmd.Output()
+		require.NoError(t, err)
+		var all map[string]map[string]any
+		require.NoError(t, json.Unmarshal(raw, &all))
+		liveWrite := all["write"]
+		require.NotEmpty(t, liveWrite)
+		t.Logf("live write audit: os=%s/%s case_insensitive_fs=%v node=%s", runtime.GOOS, runtime.GOARCH, isCaseInsensitiveFS(dir), strings.TrimSpace(string(verOut)))
+		compareCases(t, liveWrite, got, false)
+	}
+}
+
+// TestNodeDiffWriteSideEffects also checks a moejs guarantee: a failed
+// directory copy leaves an existing destination and its contents intact.
+func TestNodeDiffWriteSideEffects(t *testing.T) {
+	root := realDir(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "dir"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "existing.txt"), []byte("keep"), 0o644))
+
+	h := newHarness(t, node.Options{FS: &node.FSOptions{Root: root, Write: true}})
+	res := h.run(`
+const res = {};
+try { fs.unlinkSync("dir"); } catch (e) { res.unlink = { code: e.code, errno: e.errno, syscall: e.syscall }; }
+try { fs.copyFileSync("dir", "missing.txt"); } catch (e) { res.copyMissing = { code: e.code, errno: e.errno, syscall: e.syscall }; }
+try { fs.copyFileSync("dir", "existing.txt"); } catch (e) { res.copyExisting = { code: e.code, errno: e.errno, syscall: e.syscall }; }
+return JSON.stringify(res);
+`)
+	var got map[string]map[string]any
+	require.NoError(t, json.Unmarshal([]byte(res), &got))
+
+	wantUnlinkCode, wantUnlinkErrno := "EISDIR", float64(-21)
+	wantCopyCode, wantCopyErrno := wantUnlinkCode, wantUnlinkErrno
+	switch runtime.GOOS {
+	case "darwin":
+		wantUnlinkCode, wantUnlinkErrno = "EPERM", -1
+		wantCopyCode, wantCopyErrno = "ENOTSUP", -45
+	case "windows":
+		wantUnlinkCode, wantUnlinkErrno = "EPERM", -4048
+		wantCopyErrno = -4068
+	case "plan9":
+		// Plan 9 uses libuv's Windows numbers but reports EISDIR for both.
+		wantUnlinkErrno, wantCopyErrno = -4068, -4068
+	case "wasip1":
+		wantUnlinkErrno, wantCopyErrno = -31, -31
+	}
+	require.Equal(t, map[string]any{"code": wantUnlinkCode, "errno": wantUnlinkErrno, "syscall": "unlink"}, got["unlink"])
+	require.Equal(t, map[string]any{"code": wantCopyCode, "errno": wantCopyErrno, "syscall": "copyfile"}, got["copyMissing"])
+	require.Equal(t, map[string]any{"code": wantCopyCode, "errno": wantCopyErrno, "syscall": "copyfile"}, got["copyExisting"])
+
+	info, err := os.Stat(filepath.Join(root, "dir"))
+	require.NoError(t, err)
+	require.True(t, info.IsDir())
+	_, err = os.Stat(filepath.Join(root, "missing.txt"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	data, err := os.ReadFile(filepath.Join(root, "existing.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "keep", string(data))
 }

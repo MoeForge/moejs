@@ -13,4 +13,5 @@ type sysErrno = syscall.Errno
 const (
 	eLOOP     = syscall.ELOOP
 	eNOTEMPTY = syscall.ENOTEMPTY
+	eNOTSUP   = syscall.ENOTSUP
 )

@@ -16,6 +16,7 @@ type sysErrno = syscall.ErrorString
 const (
 	eLOOP     = syscall.ErrorString("too many levels of symbolic links")
 	eNOTEMPTY = syscall.ErrorString("directory not empty")
+	eNOTSUP   = syscall.ErrorString("operation not supported")
 )
 
 // plan9Codes are the codes of syscall's errors and of this package's.
@@ -23,7 +24,7 @@ var plan9Codes = map[error]string{
 	syscall.EINVAL: "EINVAL", syscall.ENOTDIR: "ENOTDIR", syscall.EISDIR: "EISDIR", syscall.ENOENT: "ENOENT",
 	syscall.EEXIST: "EEXIST", syscall.EMFILE: "EMFILE", syscall.EIO: "EIO", syscall.ENAMETOOLONG: "ENAMETOOLONG",
 	syscall.EINTR: "EINTR", syscall.EPERM: "EPERM", syscall.EBUSY: "EBUSY", syscall.EACCES: "EACCES",
-	syscall.ESPIPE: "ESPIPE", eLOOP: "ELOOP", eNOTEMPTY: "ENOTEMPTY",
+	syscall.ESPIPE: "ESPIPE", eLOOP: "ELOOP", eNOTEMPTY: "ENOTEMPTY", eNOTSUP: "ENOTSUP",
 }
 
 // errnoName returns the code of e: syscall's errors and this package's by
