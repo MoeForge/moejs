@@ -360,6 +360,9 @@ func hostShapeFor[V any](hh *hostHeap, h uint64, named []hostPair[V]) *hostShape
 func jsonNumberValue(n json.Number) (Value, error) {
 	s := n.String()
 	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if i == 0 && strings.HasPrefix(s, "-") {
+			return NumberValue(math.Copysign(0, -1)), nil
+		}
 		return Int64Value(i), nil
 	}
 	f, err := strconv.ParseFloat(s, 64)
