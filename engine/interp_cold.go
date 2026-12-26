@@ -68,7 +68,7 @@ func (r *Realm) coldOp(fd *FunctionData, base int, env *Env, w uint32, pc int) (
 		}
 		o := t.AsObject()
 		e := &r.ic[fd.icBase+x>>16]
-		if o.shape == e.Shape && r.protoEpoch == e.Epoch {
+		if o.shape == e.Shape && r.protoEpoch == e.Epoch && o.flags&flagHostNode == 0 {
 			o.slots[e.Slot()] = v
 			return pc + 1, nil
 		}

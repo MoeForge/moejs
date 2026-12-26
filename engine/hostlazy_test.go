@@ -673,9 +673,17 @@ export function dict(x) { Object.defineProperty(x.maps, "k", { get() { return 1;
 	assertSameGo(t, in["list"], r.ToGo(child(x, "list")))
 	assertSameGo(t, in["maps"], r.ToGo(child(x, "maps")))
 	assertSameGo(t, in["headers"], r.ToGo(child(x, "headers")))
-	// Writing what a property already holds is no modification.
-	f.callValues("rewrite", x)
-	assertSameGo(t, in, r.ToGo(x))
+	// Explicit-write contract: a successful JS assignment (including
+	// rewriting the same value or push+pop) detaches the written node from its
+	// original Go identity while leaving untouched siblings identical.
+	inRewrite := hostLazySample()
+	xRewrite := mustFromGo(t, r, inRewrite)
+	f.callValues("rewrite", xRewrite)
+	_, okRewrite := xRewrite.AsObject().HostValue()
+	assert.False(t, okRewrite, "explicit rewrite marks root modified")
+	_, okList := child(xRewrite, "list").AsObject().HostValue()
+	assert.False(t, okList, "explicit element write and push+pop mark list modified")
+	assertSameGo(t, inRewrite["headers"], r.ToGo(child(xRewrite, "headers")))
 
 	f.callValues("write", x)
 	out := r.ToGo(x).(map[string]any)

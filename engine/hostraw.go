@@ -44,13 +44,27 @@ import (
 // value, for an array): a string, so that nothing can change it.
 type rawText string
 
+// rawState tracks an expanded (materialized), nested json.RawMessage container
+// and all objects/arrays parsed beneath it. While dirty is false and the host
+// bytes still equal text, the parent Go container may preserve its original
+// Go identity (State 3: expanded_unwritten).
+type rawState struct {
+	text  rawText
+	dirty bool
+}
+
 // fromRawJSON converts the RawMessage raw; h is the heap of the container
 // being materialized, nil for a top-level FromGo.
 func (r *Realm) fromRawJSON(raw json.RawMessage, h *hostHeap) (Value, error) {
 	if raw == nil {
 		return Null(), nil
 	}
-	s := string(raw) // the copy: checked, kept and parsed
+	return r.fromRawJSONString(string(raw), h)
+}
+
+// fromRawJSONString converts a previously copied RawMessage text s without
+// copying again.
+func (r *Realm) fromRawJSONString(s string, h *hostHeap) (Value, error) {
 	i := jsonSkipSpace(s, 0)
 	if i < len(s) && (s[i] == '{' || s[i] == '[') && len(s) <= maxStringLength {
 		if n, ok := jsonCheck(s, i); ok {
@@ -66,9 +80,13 @@ func (r *Realm) fromRawJSON(raw json.RawMessage, h *hostHeap) (Value, error) {
 				case n == 0 && top:
 					return ObjectValue(r.NewObject()), nil
 				case n == 0:
-					return h.emptyObject(), nil
+					o := initObject(h.object(), ClassObject, r.plainRoot)
+					rs := &rawState{text: rawText(s)}
+					o.flags |= flagHostNode
+					o.setPayloadKind(kindRawState, rs)
+					return ObjectValue(o), nil
 				case top:
-					return ObjectValue(h.mapNode(h.rootObject(), kindRawText, rawText(s))), nil
+					return ObjectValue(h.mapNode(h.rootObject(), kindTopRawText, rawText(s))), nil
 				}
 				return ObjectValue(h.mapNode(h.object(), kindRawText, rawText(s))), nil
 			}
@@ -79,9 +97,19 @@ func (r *Realm) fromRawJSON(raw json.RawMessage, h *hostHeap) (Value, error) {
 				a = h.array()
 			}
 			if n == 0 {
-				return ObjectValue(r.initArray(a, nil, 0)), nil
+				o := r.initArray(a, nil, 0)
+				if !top {
+					rs := &rawState{text: rawText(s)}
+					o.flags |= flagHostNode
+					o.setPayloadKind(kindRawState, rs)
+				}
+				return ObjectValue(o), nil
 			}
-			return ObjectValue(h.sliceNode(a, rawText(s), hostSliceRaw, n)), nil
+			kind := hostSliceRaw
+			if top {
+				kind = hostSliceTopRaw
+			}
+			return ObjectValue(h.sliceNode(a, rawText(s), kind, n)), nil
 		}
 	}
 	return r.parseQuiet(s)
@@ -116,33 +144,87 @@ func unreadRawText(v Value) (rawText, bool) {
 	return t, ok
 }
 
+// tagRawChildren marks every plain object or array nested inside a freshly
+// parsed nested json.RawMessage so any subsequent JS write marks rs.dirty.
+func tagRawChildren(root *Object, rs *rawState) {
+	stack := []*Object{root}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		visit := func(v Value) {
+			if !v.IsObject() {
+				return
+			}
+			c := v.AsObject()
+			if c.pkind != 0 || c.flags&flagHostNode != 0 || (c.class != ClassObject && c.class != ClassArray) {
+				return
+			}
+			c.flags |= flagHostNode
+			c.setPayloadKind(kindRawChild, rs)
+			stack = append(stack, c)
+		}
+		if cur.flags&flagDict == 0 {
+			for _, v := range cur.slots {
+				visit(v)
+			}
+		} else if d := cur.dictTable(); d != nil {
+			for i := range d.entries {
+				if e := &d.entries[i]; e.live() {
+					visit(e.cell.value)
+				}
+			}
+		}
+		for _, v := range cur.elemsReadOnly() {
+			if !v.IsHole() {
+				visit(v)
+			}
+		}
+		if d := cur.dictTable(); d != nil {
+			for _, cell := range d.sparse {
+				visit(cell.value)
+			}
+		}
+	}
+}
+
 // rawBytes is a read-only view of t's bytes, for a reader that copies what
 // it keeps (json.Marshal, json.Valid): never written to.
 func rawBytes(t rawText) []byte { return unsafe.Slice(unsafe.StringData(string(t)), len(t)) }
 
 // materializeRaw materializes the placeholder o of a RawMessage: the object
 // or array JSON.parse gives for its text, laid out in o (its prototype kept,
-// as materializeMap keeps it). o is an ordinary object or array afterwards,
-// no longer a host node.
-func (h *hostHeap) materializeRaw(o *Object) {
+// as materializeMap keeps it). Top-level placeholders become ordinary objects
+// or arrays; nested placeholders keep flagHostNode and a rawState so an
+// expanded, unwritten RawMessage still lets its parent Go container preserve
+// exact identity until a write occurs or host bytes change.
+func (h *hostHeap) materializeRaw(o *Object) bool {
 	r := h.r
 	text := rawTextOf(o)
+	top := o.pkind == kindTopRawText || (o.class == ClassArray && o.hostSliceKind() == hostSliceTopRaw)
 	o.flags &^= flagHostNode
 	v, err := r.parseQuiet(string(text)) // the strings of the result share the copy
 	if err != nil || !v.IsObject() {
 		panic(rawUnparsable)
 	}
+	src := v.AsObject()
 	if o.class == ClassArray {
-		o.slots = nil
-		o.setHostSliceKind(0)
-		o.setArrayLen(v.AsObject().ArrayLength()) // the check counted it already
-		o.setElems(v.AsObject().elems())
-		return
+		if top {
+			o.slots = nil
+			o.setHostSliceKind(0)
+		}
+		o.setArrayLen(src.ArrayLength()) // the check counted it already
+		o.setElems(src.elems())
+		if !top {
+			rs := &rawState{text: text}
+			tagRawChildren(o, rs)
+			o.setPayloadKind(kindRawState, rs)
+			return true
+		}
+		return false
 	}
 	o.clearPayload()
 	root := r.rootShapeFor(o.Proto())
 	o.shape = root
-	src := v.AsObject()
 	o.setElems(src.elems())
 	if src.flags&flagDict != 0 {
 		o.shape = r.dictShapeFor(root.proto)
@@ -160,6 +242,13 @@ func (h *hostHeap) materializeRaw(o *Object) {
 		od := o.ensureDict()
 		od.index, od.entries, od.sparse = d.index, d.entries, d.sparse
 	}
+	if !top {
+		rs := &rawState{text: text}
+		tagRawChildren(o, rs)
+		o.setPayloadKind(kindRawState, rs)
+		return true
+	}
+	return false
 }
 
 // jsonValidRaw reports whether the parser accepts raw.
