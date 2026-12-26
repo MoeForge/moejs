@@ -153,3 +153,132 @@ throw new Error("tla");`)
 	v, _ = rt.Export("n")
 	assert.Equal(t, "1", v.String(), "the job after the panic does not run in the next call")
 }
+
+// TestLoadLinkedTopLevelAwaitPreAwaitThrow checks that loadGraph records a
+// pre-await throw of an async entry module before ReleaseJobs drains queued
+// microtasks, matching standalone Load: during the microtask Export hides
+// callable exports and Call returns the top-level exception instead of
+// running into TDZ, and an interrupt in that microtask still leaves hooks
+// returning the original top-level exception.
+func TestLoadLinkedTopLevelAwaitPreAwaitThrow(t *testing.T) {
+	compileLinked := func(entrySrc string) *moejs.Module {
+		dep, err := moejs.Compile("dep.js", `export const base = 40;`)
+		require.NoError(t, err)
+		entry, err := moejs.Compile("main.js", entrySrc)
+		require.NoError(t, err)
+		linked, err := moejs.Link(entry, func(_ moejs.Referrer, spec string) (*moejs.Module, error) {
+			require.Equal(t, "dep.js", spec)
+			return dep, nil
+		})
+		require.NoError(t, err)
+		return linked
+	}
+
+	t.Run("queued microtask observes top-level failure", func(t *testing.T) {
+		mod := compileLinked(`import { base } from "dep.js";
+export function get() { return base + later; }
+queueMicrotask(() => host());
+throw new Error("tla");
+const later = 2;
+await 0;`)
+		hook := mustHook(t, mod, "get")
+		rt := moejs.NewRuntime(moejs.Options{})
+		called := false
+		var hostExportOK bool
+		var hostCallErr error
+		require.NoError(t, rt.SetGlobal("host", moejs.NativeFunc(func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+			called = true
+			_, hostExportOK = rt.Export("get")
+			_, hostCallErr = rt.Call(hook)
+			return moejs.Undefined(), nil
+		})))
+
+		err := rt.Load(mod)
+		var exc *moejs.Exception
+		require.ErrorAs(t, err, &exc)
+		assert.Equal(t, "Error: tla", exc.Error())
+		assert.True(t, called, "queued microtask must run during ReleaseJobs")
+		assert.False(t, hostExportOK, "Export must hide functions after pre-await throw")
+		var hostExc *moejs.Exception
+		require.ErrorAs(t, hostCallErr, &hostExc)
+		assert.Equal(t, "Error: tla", hostExc.Error(), "Call inside microtask must return top-level error, not TDZ")
+
+		_, ok := rt.Export("get")
+		assert.False(t, ok)
+		_, err = rt.Call(hook)
+		require.ErrorAs(t, err, &exc)
+		assert.Equal(t, "Error: tla", exc.Error())
+	})
+
+	t.Run("interrupt in queued microtask preserves top-level failure for hooks", func(t *testing.T) {
+		mod := compileLinked(`import { base } from "dep.js";
+export function get() { return base + later; }
+queueMicrotask(() => { host(); for (;;) {} });
+throw new Error("tla");
+const later = 2;
+await 0;`)
+		hook := mustHook(t, mod, "get")
+		rt := moejs.NewRuntime(moejs.Options{})
+		var hostExportOK bool
+		var hostCallErr error
+		require.NoError(t, rt.SetGlobal("host", moejs.NativeFunc(func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+			_, hostExportOK = rt.Export("get")
+			_, hostCallErr = rt.Call(hook)
+			rt.Interrupt("stop")
+			return moejs.Undefined(), nil
+		})))
+
+		err := rt.Load(mod)
+		var ie *moejs.InterruptedError
+		require.ErrorAs(t, err, &ie)
+		assert.False(t, hostExportOK)
+		var exc *moejs.Exception
+		require.ErrorAs(t, hostCallErr, &exc)
+		assert.Equal(t, "Error: tla", exc.Error())
+
+		rt.ClearInterrupt()
+		_, ok := rt.Export("get")
+		assert.False(t, ok)
+		_, err = rt.Call(hook)
+		require.ErrorAs(t, err, &exc, "hooks must return the original pre-await exception, not InterruptedError")
+		assert.Equal(t, "Error: tla", exc.Error())
+	})
+
+	t.Run("importer-backed standalone TLA module", func(t *testing.T) {
+		mod, err := moejs.Compile("tla.js", `export function get() { return later; }
+queueMicrotask(() => { host(); for (;;) {} });
+throw new Error("tla");
+const later = 2;
+await 0;`)
+		require.NoError(t, err)
+		hook := mustHook(t, mod, "get")
+		rt := moejs.NewRuntime(moejs.Options{
+			Importer: &moejs.Importer{
+				Resolve: func(_ moejs.Referrer, spec string) (*moejs.Module, error) {
+					return nil, fmt.Errorf("unexpected import %q", spec)
+				},
+			},
+		})
+		var hostExportOK bool
+		var hostCallErr error
+		require.NoError(t, rt.SetGlobal("host", moejs.NativeFunc(func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+			_, hostExportOK = rt.Export("get")
+			_, hostCallErr = rt.Call(hook)
+			rt.Interrupt("stop")
+			return moejs.Undefined(), nil
+		})))
+
+		err = rt.Load(mod)
+		var ie *moejs.InterruptedError
+		require.ErrorAs(t, err, &ie)
+		assert.False(t, hostExportOK)
+		var exc *moejs.Exception
+		require.ErrorAs(t, hostCallErr, &exc)
+		assert.Equal(t, "Error: tla", exc.Error())
+
+		rt.ClearInterrupt()
+		_, err = rt.Call(hook)
+		require.ErrorAs(t, err, &exc)
+		assert.Equal(t, "Error: tla", exc.Error())
+	})
+}
