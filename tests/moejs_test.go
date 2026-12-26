@@ -586,6 +586,94 @@ export function throwLater(p) { p.then(() => queueMicrotask(() => { throw new Er
 	assert.Len(t, ops, 3)
 }
 
+func TestMarkPromiseHandled(t *testing.T) {
+	rt := moejs.NewRuntime(moejs.Options{MutableIntrinsics: true})
+	type event struct {
+		p  *moejs.Object
+		op moejs.PromiseRejectionOperation
+	}
+	var events []event
+	rt.SetPromiseRejectionTracker(func(p moejs.Value, op moejs.PromiseRejectionOperation) {
+		events = append(events, event{p.AsObject(), op})
+	})
+
+	// Pending promise marked before rejection suppresses tracker events.
+	pending, _, rejectPending := rt.NewPromise()
+	require.True(t, rt.MarkPromiseHandled(pending))
+	require.True(t, rt.MarkPromiseHandled(pending))
+	require.NoError(t, rejectPending(moejs.String("suppressed")))
+	st, v, ok := moejs.PromiseResult(pending)
+	require.True(t, ok)
+	assert.Equal(t, moejs.PromiseRejected, st)
+	assert.Equal(t, "suppressed", v.String())
+	assert.Empty(t, events)
+
+	// Fulfilled promise returns true and triggers no tracker events.
+	fulfilled, resolveFulfilled, _ := rt.NewPromise()
+	require.NoError(t, resolveFulfilled(moejs.Int(7)))
+	require.True(t, rt.MarkPromiseHandled(fulfilled))
+	assert.Empty(t, events)
+
+	// Already rejected promise notifies PromiseRejectionHandle once.
+	rejected, _, rejectLater := rt.NewPromise()
+	require.NoError(t, rejectLater(moejs.String("boom")))
+	require.True(t, rt.MarkPromiseHandled(rejected))
+	require.True(t, rt.MarkPromiseHandled(rejected))
+	st, v, ok = moejs.PromiseResult(rejected)
+	require.True(t, ok)
+	assert.Equal(t, moejs.PromiseRejected, st)
+	assert.Equal(t, "boom", v.String())
+	require.Equal(t, []event{
+		{rejected.AsObject(), moejs.PromiseRejectionReject},
+		{rejected.AsObject(), moejs.PromiseRejectionHandle},
+	}, events)
+
+	// Primitives and non-promise objects return false.
+	mod, err := moejs.Compile("mark_handled.js", `
+let speciesReads = 0;
+let ctorReads = 0;
+Object.defineProperty(Promise, Symbol.species, {
+	get() { speciesReads++; throw new Error("species should not be read"); }
+});
+export function makePlain() { return { a: 1 }; }
+export function makePoisonedRejected() {
+	const p = Promise.reject("poison");
+	Object.defineProperty(p, "constructor", {
+		get() { ctorReads++; throw new Error("constructor should not be read"); }
+	});
+	return p;
+}
+export function counts() { return [speciesReads, ctorReads]; }
+`)
+	require.NoError(t, err)
+	require.NoError(t, rt.Load(mod))
+
+	plain, err := rt.Call(mustHook(t, mod, "makePlain"))
+	require.NoError(t, err)
+	assert.False(t, rt.MarkPromiseHandled(moejs.Undefined()))
+	assert.False(t, rt.MarkPromiseHandled(moejs.Null()))
+	assert.False(t, rt.MarkPromiseHandled(moejs.Int(42)))
+	assert.False(t, rt.MarkPromiseHandled(moejs.String("nope")))
+	assert.False(t, rt.MarkPromiseHandled(plain))
+
+	// MutableIntrinsics + poisoned Promise[Symbol.species] and constructor
+	// are never invoked by MarkPromiseHandled.
+	events = nil
+	poisoned, err := rt.Call(mustHook(t, mod, "makePoisonedRejected"))
+	require.NoError(t, err)
+	require.True(t, rt.MarkPromiseHandled(poisoned))
+	require.True(t, rt.MarkPromiseHandled(poisoned))
+	require.Equal(t, []event{
+		{poisoned.AsObject(), moejs.PromiseRejectionReject},
+		{poisoned.AsObject(), moejs.PromiseRejectionHandle},
+	}, events)
+	cnt, err := rt.Call(mustHook(t, mod, "counts"))
+	require.NoError(t, err)
+	got, err := rt.ToGo(cnt)
+	require.NoError(t, err)
+	assert.Equal(t, []any{int64(0), int64(0)}, got)
+}
+
 // The jobs a module's top level queued run after Load recorded the module:
 // they find its exports and hooks, and a Load from them or from the top
 // level is refused instead of running the top level again.

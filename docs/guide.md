@@ -947,6 +947,13 @@ functions that settle it later. `PromiseResult` reads a promise's state and
 result. `SetPromiseRejectionTracker` reports rejections that no handler
 caught, like Sobek's tracker.
 
+A host that observes a promise directly can call `Runtime.MarkPromiseHandled`
+(or `engine.Realm.MarkPromiseHandled` on the realm directly) to mark it
+handled without running JavaScript or scheduling jobs: marking a pending
+promise suppresses a future unhandled rejection, and a first mark on an
+already rejected promise notifies the rejection tracker with
+`PromiseRejectionHandle`.
+
 `ThrownValue(err)` returns the value that a host function returning `err`
 throws. A host rejects a promise with it to give JavaScript the same
 `Error`, which unwraps to `err` when it comes back as an `*Exception`.

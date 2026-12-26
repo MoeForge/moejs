@@ -676,15 +676,11 @@ func (e *env) uponPromiseKeep(p, keep engine.Value, onFul, onRej func(engine.Val
 	return err
 }
 
-// markHandled gives the promise p a rejection handler, as setting
+// markHandled marks the promise p as handled, as setting
 // [[PromiseIsHandled]] does, so that its rejection is not reported.
 func (e *env) markHandled(p engine.Value) {
 	if p.IsObject() {
-		if st, _, ok := p.AsObject().PromiseResult(); ok && st != engine.PromiseFulfilled {
-			if then := e.intrinsics().then; then != nil {
-				_, _ = e.r.CallObject(then, p, []engine.Value{undefined, engine.ObjectValue(e.noopFn())})
-			}
-		}
+		e.r.MarkPromiseHandled(p.AsObject())
 	}
 }
 

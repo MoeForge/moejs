@@ -311,6 +311,7 @@ func (r *Realm) settlePromise(p *Object, v Value, rejected bool) {
 // performPromiseThen implements PerformPromiseThen with the reaction re.
 func (r *Realm) performPromiseThen(p *Object, re *promiseReaction) {
 	d := dataOf(p, kindPromise)
+	r.markPromiseHandled(p, d)
 	switch d.state {
 	case PromisePending:
 		if d.last == nil {
@@ -322,12 +323,18 @@ func (r *Realm) performPromiseThen(p *Object, re *promiseReaction) {
 	case PromiseFulfilled:
 		r.enqueue(job{reaction: re, arg: d.result})
 	default:
-		if !d.handled {
-			r.trackRejection(p, PromiseRejectionHandle)
-		}
 		r.enqueue(job{reaction: re, arg: d.result, rejected: true})
 	}
+}
+
+func (r *Realm) markPromiseHandled(p *Object, d *promiseData) {
+	if d.handled {
+		return
+	}
 	d.handled = true
+	if d.state == PromiseRejected {
+		r.trackRejection(p, PromiseRejectionHandle)
+	}
 }
 
 // promiseReact implements PerformPromiseThen(p, x, x) with no result
