@@ -1333,6 +1333,9 @@ func (js *jsonStringifier) write(v Value) (bool, error) {
 	if err := js.tick(); err != nil {
 		return false, err
 	}
+	if err := js.checkOutputBytes(0); err != nil {
+		return false, err
+	}
 	switch v.Type() {
 	case TypeNull:
 		js.sb.writeASCIIBytes("null")
@@ -1472,6 +1475,19 @@ func (r *Realm) quoteString(sb *StringBuilder, s *String) (q *String, ok bool, e
 	return nil, false, nil
 }
 
+// checkOutputBytes rejects raw (AppendJSON) output that would exceed
+// MaxOutputBytes before allocating, flattening, decoding, or copying estLen
+// additional bytes.
+func (js *jsonStringifier) checkOutputBytes(estLen int64) error {
+	if !js.raw {
+		return nil
+	}
+	if maxBytes := js.r.MaxOutputBytes(); maxBytes > 0 && estLen > maxBytes-int64(len(js.sb.b)) {
+		return js.r.outputLimitError("JSON output exceeds byte limit (%d)", maxBytes)
+	}
+	return nil
+}
+
 // quote implements QuoteJSONString (well-formed: lone surrogates as \uXXXX);
 // the interrupt flag is checked every interruptStride units of a long string.
 func (js *jsonStringifier) quote(s *String) error {
@@ -1480,6 +1496,9 @@ func (js *jsonStringifier) quote(s *String) error {
 	}
 	if s.kind == strRope {
 		return js.quoteRope(s)
+	}
+	if err := js.checkOutputBytes(int64(s.n) + 2); err != nil {
+		return err
 	}
 	js.sb.WriteASCII('"')
 	var err error
@@ -1505,9 +1524,15 @@ func (js *jsonStringifier) quote(s *String) error {
 // output modes; AppendJSON's UTF-8 output also copies verbatim JSON and
 // quotes valid UTF-8 text in place (quoteASCII), as quoteGo does.
 func (js *jsonStringifier) quoteLazy(s *String) error {
+	if err := js.checkOutputBytes(int64(s.n) + 2); err != nil {
+		return err
+	}
 	copyJSON := s.plainLazyJSON() || js.raw && s.lazyMode() == lazyJSONVerbatim
 	if !copyJSON && !(js.raw && s.validLazyUTF8()) {
 		return js.quote(s.resolved())
+	}
+	if err := js.checkOutputBytes(int64(len(s.s)) + 2); err != nil {
+		return err
 	}
 	if copyJSON && len(s.s) > interruptStride {
 		// The copy observes an interrupt where quoteASCII would, past its
@@ -1533,6 +1558,9 @@ func (js *jsonStringifier) quoteLazy(s *String) error {
 //
 //go:noinline
 func (js *jsonStringifier) quoteRope(s *String) error {
+	if err := js.checkOutputBytes(int64(s.n) + 2); err != nil {
+		return err
+	}
 	f := s.flat(new(String))
 	js.sb.WriteASCII('"')
 	var err error

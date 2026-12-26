@@ -201,6 +201,30 @@ next reset or rebase.
 With no limit the runtime keeps no count, and each place that would charge
 an allocation costs two loads and two branches.
 
+### Output and export budgets
+
+`Options.MaxOutputBytes` and `Options.MaxToGoNodes` bound what leaves the
+runtime through `AppendJSON`, `AppendJSONWith`, and `ToGo` (zero means no
+limit). Exceeding either returns a `RangeError` wrapping `ErrOutputLimit`
+(`errors.Is(err, moejs.ErrOutputLimit)`).
+
+- `AppendJSON` and `AppendJSONWith` count exact UTF-8 output bytes and check
+  the remaining budget before allocating, flattening ropes, decoding lazy
+  strings, or writing the `undefined`/function/symbol fallback `"null"` (4
+  bytes). Strict mode continues to return `*LossyJSONError` for unencodable
+  values.
+- `ToGo` charges an **estimated** byte count (including object/proxy keys,
+  buffer bytes, and unmodified Go host values reached through `HostValue`) and
+  a uniform node count across JS values, Go maps/slices, reflection structs
+  (including promoted fields of unexported embedded structs), shared aliases,
+  and cyclic graphs.
+
+After an interrupt or limit hit on a reusable runtime, `ResetAfterCancel()`
+calls `ClearInterrupt()` and `ReleaseCallData()` to restore a clean call
+boundary and per-request allocation budget. It keeps module-level bindings
+and mutated globals intact; use a fresh `Runtime` when untrusted tenants
+require full isolation.
+
 A reset bounds what one request allocates. A program that lives through
 many tasks, such as an agent that awaits tool results or a chain of timers,
 can keep growing while each task stays small. `RebaseAllocation` bounds what
