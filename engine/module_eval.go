@@ -661,6 +661,12 @@ func (r *Realm) asyncModuleStopped(m *moduleInstance, err error) {
 func (r *Realm) stopModules(reaction *promiseReaction, dropped []job, err error) {
 	var bodies map[*Object]*moduleInstance
 	stop := func(re *promiseReaction) {
+		if x, ok := re.reactor.(*trackedJob); ok {
+			re = x.target
+			if re == nil {
+				return
+			}
+		}
 		switch x := re.reactor.(type) {
 		case *moduleInstance:
 			r.asyncModuleStopped(x, err)

@@ -12,6 +12,10 @@ import (
 // the jobs drain when the call returns, so an op is one await, one then
 // or one call.
 func benchmarkAsync(b *testing.B, src string) {
+	benchmarkAsyncWithTracker(b, src, nil)
+}
+
+func benchmarkAsyncWithTracker(b *testing.B, src string, tracker AsyncContextTracker) {
 	m, err := syntax.ParseModule("b.js", src, syntax.Options{})
 	if err != nil {
 		b.Fatal(err)
@@ -21,6 +25,7 @@ func benchmarkAsync(b *testing.B, src string) {
 		b.Fatal(err)
 	}
 	r := NewRealmWith(RealmOptions{SharedIntrinsics: true})
+	r.SetAsyncContextTracker(tracker)
 	env, err := r.EvaluateModule(code)
 	if err != nil {
 		b.Fatal(err)
@@ -49,8 +54,15 @@ func BenchmarkAwaitValue(b *testing.B) {
 
 // BenchmarkAwaitPromise: await of a fulfilled native promise.
 func BenchmarkAwaitPromise(b *testing.B) {
-	benchmarkAsync(b, `const p = Promise.resolve(1);
-export async function f(n) { let s = 0; for (let i = 0; i < n; i++) s += await p; return s }`)
+	benchmarkAsync(b, awaitPromiseSource)
+}
+
+const awaitPromiseSource = `const p = Promise.resolve(1);
+export async function f(n) { let s = 0; for (let i = 0; i < n; i++) s += await p; return s }`
+
+// BenchmarkAwaitPromiseTracked includes capture and restoration for each await.
+func BenchmarkAwaitPromiseTracked(b *testing.B) {
+	benchmarkAsyncWithTracker(b, awaitPromiseSource, &testAsyncTracker{})
 }
 
 // BenchmarkAsyncCall: a call of an async function that returns without

@@ -8,8 +8,8 @@ import "unsafe"
 // requests (next, return, throw) queue on the generator with the promise
 // each returns. A request resumes a suspended generator; AsyncYield and the
 // completion of the body settle the head request (AsyncGeneratorCompleteStep),
-// and a yield that finds another request queued continues with it without
-// suspending. Once the body has completed, the generator drains the queue,
+// and a yield that finds another request queued continues with it in the
+// same job. Once the body has completed, the generator drains the queue,
 // awaiting the value of each return request (AsyncGeneratorAwaitReturn) with
 // the generator itself as the reactor.
 //
@@ -32,9 +32,15 @@ type asyncGenerator struct {
 // mode, as a resumption carries them: undefined next, true throw, false
 // return) and the promise of the call that queued it.
 type asyncGenRequest struct {
-	value, mode Value
-	promise     *Object
+	value   Value
+	promise *Object
+	// The mode is always undefined or a boolean. Store just its bits
+	// so a queued request's context fits in the unused pointer word.
+	modeBits uint64
+	context  *asyncContext
 }
+
+func (q *asyncGenRequest) mode() Value { return Value{bits: q.modeBits} }
 
 // newAsyncGenerator creates the async generator of a call to fn with `this`
 // this: OrdinaryCreateFromConstructor(fn, %AsyncGeneratorPrototype%).
@@ -68,6 +74,36 @@ func (r *Realm) agResume(ag *asyncGenerator, v, mode Value) error {
 // AsyncGeneratorStart's closure), which settles the head request and
 // drains the queue.
 func (r *Realm) agResumed(ag *asyncGenerator, res Value, err error) error {
+	if err := r.agFinishStep(ag, res, err); err != nil {
+		return err
+	}
+	for ag.g.state == genSuspendedYield && len(ag.queue) != 0 {
+		if err := r.agResumeTracked(ag); err != nil {
+			return err
+		}
+	}
+	if ag.g.state == genDrainingQueue {
+		return r.agDrainQueue(ag)
+	}
+	return nil
+}
+
+// agResumeTracked switches to a request queued before the previous yield.
+// Resume synchronously, without adding a job or recursing down the queue.
+func (r *Realm) agResumeTracked(ag *asyncGenerator) error {
+	q := &ag.queue[0]
+	c := q.context
+	q.context = nil
+	c.tracker.Enter(c.token)
+	defer c.tracker.Exit()
+	r.callDepth++
+	res, err := r.resumeFrame(&ag.g, q.value, q.mode())
+	r.callDepth--
+	return r.agFinishStep(ag, res, err)
+}
+
+// agFinishStep settles the last request of the body in its own context.
+func (r *Realm) agFinishStep(ag *asyncGenerator, res Value, err error) error {
 	g := &ag.g
 	if err == nil && g.state != genExecuting {
 		return nil // suspended at a yield or an await
@@ -87,7 +123,7 @@ func (r *Realm) agResumed(ag *asyncGenerator, res Value, err error) error {
 		r.agAbort(ag)
 		return err
 	}
-	return r.agDrainQueue(ag)
+	return nil
 }
 
 // agAbort completes ag after an interrupt, dropping its queue.
@@ -121,32 +157,50 @@ func (r *Realm) agCompleteStep(ag *asyncGenerator, v Value, throw, done bool) er
 // (AsyncGeneratorAwaitReturn, resumed in promiseSettled).
 func (r *Realm) agDrainQueue(ag *asyncGenerator) error {
 	for len(ag.queue) > 0 {
-		req := &ag.queue[0]
+		var awaiting bool
 		var err error
-		switch {
-		case req.mode.IsUndefined():
-			err = r.agCompleteStep(ag, Undefined(), false, true)
-		case req.mode.AsBool():
-			err = r.agCompleteStep(ag, req.value, true, true)
-		default:
-			var p *Object
-			if p, err = r.promiseResolve(req.value); err == nil {
-				r.promiseReact(p, ag)
-				return nil
-			}
-			v, ok := r.thrownValue(err)
-			if !ok {
-				break
-			}
-			err = r.agCompleteStep(ag, v, true, true)
+		if c := ag.queue[0].context; c != nil {
+			ag.queue[0].context = nil
+			awaiting, err = r.agDrainTracked(ag, c)
+		} else {
+			awaiting, err = r.agDrainStep(ag)
 		}
 		if err != nil {
 			r.agAbort(ag)
 			return err
 		}
+		if awaiting {
+			return nil
+		}
 	}
 	ag.g.state = genCompleted
 	return nil
+}
+
+func (r *Realm) agDrainTracked(ag *asyncGenerator, c *asyncContext) (bool, error) {
+	c.tracker.Enter(c.token)
+	defer c.tracker.Exit()
+	return r.agDrainStep(ag)
+}
+
+func (r *Realm) agDrainStep(ag *asyncGenerator) (awaiting bool, err error) {
+	req := &ag.queue[0]
+	switch req.modeBits {
+	case bitsUndefined:
+		return false, r.agCompleteStep(ag, Undefined(), false, true)
+	case bitsTrue:
+		return false, r.agCompleteStep(ag, req.value, true, true)
+	}
+	p, err := r.promiseResolve(req.value)
+	if err == nil {
+		r.promiseReact(p, ag)
+		return true, nil
+	}
+	v, ok := r.thrownValue(err)
+	if !ok {
+		return false, err
+	}
+	return false, r.agCompleteStep(ag, v, true, true)
 }
 
 // promiseSettled resumes ag's frame awaiting the settled promise, or
@@ -195,7 +249,16 @@ func (r *Realm) asyncGenEnqueue(this, v, mode Value, method string) (Value, erro
 			return ObjectValue(p), nil
 		}
 	}
-	ag.queue = append(ag.queue, asyncGenRequest{value: v, mode: mode, promise: p})
+	req := asyncGenRequest{value: v, modeBits: mode.bits, promise: p}
+	// An immediately serviced request already runs in the caller's
+	// context. Only a request waiting behind another needs a token.
+	if state == genExecuting || state == genAwaiting || state == genDrainingQueue {
+		if t := r.asyncTracker(); t != nil {
+			req.context = &asyncContext{t, t.Capture()}
+			r.chargeObject(unsafe.Sizeof(*req.context))
+		}
+	}
+	ag.queue = append(ag.queue, req)
 	var err error
 	switch {
 	case state == genSuspendedYield, state == genSuspendedStart && mode.IsUndefined():

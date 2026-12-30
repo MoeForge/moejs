@@ -253,7 +253,7 @@ func (r *Realm) resolvePromiseErr(p *Object, v Value) error {
 	}
 	if pi := r.promise; pi != nil {
 		if r.nativeThen(v.AsObject(), pi) {
-			r.enqueue(job{promise: p, arg: v, fn: pi.then})
+			r.enqueueNew(job{promise: p, arg: v, fn: pi.then})
 			return nil
 		}
 		if r.notThenable(v.AsObject(), pi) {
@@ -274,7 +274,7 @@ func (r *Realm) resolvePromiseErr(p *Object, v Value) error {
 		r.settlePromise(p, v, false)
 		return nil
 	}
-	r.enqueue(job{promise: p, arg: v, fn: then.AsObject()})
+	r.enqueueNew(job{promise: p, arg: v, fn: then.AsObject()})
 	return nil
 }
 
@@ -300,32 +300,43 @@ func (r *Realm) settlePromise(p *Object, v Value, rejected bool) {
 			r.trackRejection(p, PromiseRejectionReject)
 		}
 	}
-	for re != nil {
-		next := re.next
-		re.next = nil
-		r.enqueue(job{reaction: re, arg: v, rejected: rejected})
-		re = next
+	if re != nil {
+		j := r.jobState()
+		for re != nil {
+			next := re.next
+			re.next = nil
+			r.enqueueReaction(j, re, v, rejected)
+			re = next
+		}
 	}
 }
 
 // performPromiseThen implements PerformPromiseThen with the reaction re.
 func (r *Realm) performPromiseThen(p *Object, re *promiseReaction) {
+	var j *jobState
+	if lz := r.lazy; lz != nil {
+		j = lz.jobs
+		if j != nil && j.asyncTracker != nil {
+			re = r.trackJob(j.asyncTracker, re, nil, nil)
+		}
+	}
 	d := dataOf(p, kindPromise)
-	switch d.state {
-	case PromisePending:
+	if d.state == PromisePending {
 		if d.last == nil {
 			re.next = re
 		} else {
 			re.next, d.last.next = d.last.next, re
 		}
 		d.last = re
-	case PromiseFulfilled:
-		r.enqueue(job{reaction: re, arg: d.result})
-	default:
-		if !d.handled {
+	} else {
+		rejected := d.state == PromiseRejected
+		if rejected && !d.handled {
 			r.trackRejection(p, PromiseRejectionHandle)
 		}
-		r.enqueue(job{reaction: re, arg: d.result, rejected: true})
+		if j == nil {
+			j = r.jobState()
+		}
+		r.enqueueReaction(j, re, d.result, rejected)
 	}
 	d.handled = true
 }

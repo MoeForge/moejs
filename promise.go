@@ -8,6 +8,11 @@ type (
 	// PromiseRejectionOperation is what a rejection tracker is told (see
 	// SetPromiseRejectionTracker).
 	PromiseRejectionOperation = engine.PromiseRejectionOperation
+	// AsyncContextTracker captures an opaque host token at registration.
+	// Enter(token) saves the current context and installs the token. Exit
+	// restores the saved context. Calls may nest. The methods run on the
+	// runtime goroutine and must not panic or reenter the runtime.
+	AsyncContextTracker = engine.AsyncContextTracker
 )
 
 // Promise states.
@@ -79,4 +84,15 @@ func (rt *Runtime) SetPromiseRejectionTracker(f func(p Value, op PromiseRejectio
 	rt.realm.SetPromiseRejectionTracker(func(p *Object, op PromiseRejectionOperation) {
 		f(engine.ObjectValue(p), op)
 	})
+}
+
+// SetAsyncContextTracker installs t for new Promise reactions (including
+// then, catch and finally), native awaits, queued async generator requests,
+// thenable adoption, dynamic imports and queueMicrotask. Passing nil stops
+// capture. Already captured work keeps its tracker and token. Every Enter
+// has a matching Exit, including on exceptions, interrupts and host panics.
+// Work that never runs has neither. Under MemoryLimit, report JavaScript
+// values kept by host tokens through AddLiveRoots.
+func (rt *Runtime) SetAsyncContextTracker(t AsyncContextTracker) {
+	rt.realm.SetAsyncContextTracker(t)
 }

@@ -1355,7 +1355,9 @@ func (w *liveWalker) internal(x any) {
 		for i := range x.queue {
 			q := &x.queue[i]
 			w.value(q.value)
-			w.value(q.mode)
+			if q.context != nil {
+				w.size += int64(unsafe.Sizeof(*q.context))
+			}
 			w.object(q.promise)
 		}
 	case *asyncFromSyncIter:
@@ -1618,6 +1620,12 @@ func (w *liveWalker) reaction(re *promiseReaction) {
 	w.object(re.onFulfilled)
 	w.object(re.onRejected)
 	switch x := re.reactor.(type) {
+	case *trackedJob:
+		// The wrapper starts with re. Its token is opaque host state.
+		w.size += int64(unsafe.Sizeof(*x)) - reactionSize
+		w.reaction(x.target)
+		w.object(x.promise)
+		w.object(x.fn)
 	case *asyncFrame:
 		if re == &x.re {
 			w.size -= reactionSize // the record of its awaits, counted with it
