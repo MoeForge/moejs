@@ -14,9 +14,9 @@ import (
 // installs.
 func init() { engine.SetCompiler(compiler.Hook{}) }
 
-// Script is a compiled classic script. It is immutable: any number of
-// runtimes may run it, concurrently, and a runtime may run it more than
-// once.
+// Script is a compiled classic or interactive script. It is immutable.
+// Any number of runtimes may run it concurrently, and a runtime may run
+// it more than once.
 type Script struct {
 	name string
 	code *bytecode.Function
@@ -26,26 +26,44 @@ type Script struct {
 // mode code unless it starts with a "use strict" directive. Bad source,
 // including features the engine does not support yet, is a *SyntaxError.
 func CompileScript(name, source string) (*Script, error) {
-	return compileScript(name, source, syntax.Options{})
+	return compileScript(name, source, CompileOptions{}, syntax.ParseScript)
 }
 
 // CompileScriptWith is CompileScript with the options of opts (see
 // CompileWith). A TypeScript script is strict mode code.
 func CompileScriptWith(name, source string, opts CompileOptions) (*Script, error) {
-	return compileScript(name, source, syntax.Options{TypeScript: opts.TypeScript, Stop: stopFunc(opts.Context)})
+	return compileScript(name, source, opts, syntax.ParseScript)
 }
 
-func compileScript(name, source string, opts syntax.Options) (*Script, error) {
-	if opts.Stop != nil {
-		if err := opts.Stop(); err != nil {
+// CompileInteractive compiles one submission for a runtime that hosts a
+// sequence of scripts. It reserves await at the top level and allows both
+// await expressions and for await loops. Script rules for declarations,
+// strict mode and this still apply. Use Script.HasTopLevelAwait to tell
+// whether RunScript returns a promise for the submission.
+func CompileInteractive(name, source string) (*Script, error) {
+	return compileScript(name, source, CompileOptions{}, syntax.ParseInteractive)
+}
+
+// CompileInteractiveWith is CompileInteractive with the options of opts
+// (see CompileWith). TypeScript submissions are strict mode code.
+func CompileInteractiveWith(name, source string, opts CompileOptions) (*Script, error) {
+	return compileScript(name, source, opts, syntax.ParseInteractive)
+}
+
+type scriptParser func(string, string, syntax.Options) (*syntax.Script, error)
+
+func compileScript(name, source string, opts CompileOptions, parse scriptParser) (*Script, error) {
+	stop := stopFunc(opts.Context)
+	if stop != nil {
+		if err := stop(); err != nil {
 			return nil, err
 		}
 	}
-	s, err := syntax.ParseScript(name, source, opts)
+	s, err := parse(name, source, syntax.Options{TypeScript: opts.TypeScript, Stop: stop})
 	if err != nil {
 		return nil, syntaxError(err)
 	}
-	code, err := compiler.CompileScriptStop(s, opts.Stop)
+	code, err := compiler.CompileScriptStop(s, stop)
 	if err != nil {
 		return nil, syntaxError(err)
 	}
@@ -106,9 +124,13 @@ func compileFunction(name, params, body string, opts FunctionOptions, ts bool) (
 	return &Script{name: name, code: code}, nil
 }
 
-// Name returns the name given to CompileScript, CompileFunction or
-// CompileFunctionTS.
+// Name returns the source name given at compilation.
 func (s *Script) Name() string { return s.name }
+
+// HasTopLevelAwait reports whether an interactive submission contains
+// await or for await outside any function. It is false for a synchronous
+// script even when its completion value happens to be a promise.
+func (s *Script) HasTopLevelAwait() bool { return s.code.Async }
 
 func (*Script) referrer() {}
 
@@ -118,7 +140,16 @@ func (*Script) referrer() {}
 // bindings that later scripts and the loaded module (before or after Load)
 // see too. A declaration that conflicts with an existing global binding
 // throws before anything runs. The jobs the script queued run before
-// RunScript returns. A throw is an *Exception, an interrupt an
+// the outermost call returns.
+//
+// When s.HasTopLevelAwait() is true, RunScript returns a promise that
+// resolves with the completion value or rejects if the body throws.
+// RunScript does not wait for the host to settle pending promises. Drive
+// the event loop and check PromiseResult before the next submission.
+// A rejection leaves earlier changes in place. If a lexical initializer
+// rejects, its binding stays uninitialized for the life of the runtime.
+//
+// A synchronous throw is an *Exception, an interrupt an
 // *InterruptedError; a script whose bytecode the engine's verifier
 // rejects (a compiler bug) does not run, and the error says why. A nil s,
 // what a failed CompileScript returns, is an error.
@@ -142,4 +173,20 @@ func (rt *Runtime) RunScript(s *Script) (res Value, err error) {
 		res, err = r.RunScript(s.code)
 	}
 	return res, r.ReleaseJobs(err)
+}
+
+// RunScriptContext runs s under RunContext. Cancellation covers execution
+// and the jobs drained before RunScript returns. A pending promise may
+// resume later under the control of the host.
+func (rt *Runtime) RunScriptContext(ctx context.Context, s *Script) (Value, error) {
+	var v Value
+	err := rt.RunContext(ctx, func(r *Runtime) error {
+		var err error
+		v, err = r.RunScript(s)
+		return err
+	})
+	if err != nil {
+		return engine.Undefined(), err
+	}
+	return v, nil
 }

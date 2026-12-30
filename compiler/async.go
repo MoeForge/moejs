@@ -26,7 +26,7 @@ import (
 // iterators with separate call, await and result-check ops.
 
 // asyncBody reports whether f compiles an async function body, the body
-// with the promise epilogue (a module with top-level await is one).
+// with the promise epilogue (including modules and scripts with top-level await).
 func (f *funcState) asyncBody() bool { return f.out.Async && !f.out.Generator }
 
 // asyncStart begins an async function body after its prologue: genReg

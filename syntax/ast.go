@@ -64,13 +64,16 @@ type Module struct {
 	ts *tsInfo // a TypeScript module's names for the scope pass (elideTypeImports)
 }
 
-// Script is a parsed script. Strict is set when its directive prologue
-// holds a "use strict" directive; otherwise it is sloppy-mode code.
+// Script is a parsed script. Strict is set for TypeScript and when the
+// directive prologue holds a "use strict" directive.
 // HasDirectEval is set by the scope pass when a direct eval call appears
 // in the script's code, at any depth.
 type Script struct {
 	Program
 	Strict, HasDirectEval bool
+	// HasTopLevelAwait is set for an interactive script containing an
+	// await expression or for await loop outside any function.
+	HasTopLevelAwait bool
 }
 
 // ExportEntry describes one exported name of a module.

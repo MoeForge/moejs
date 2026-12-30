@@ -557,8 +557,9 @@ Compiling takes time linear in the length of the source, however deep the
 nesting, and nesting deeper than 10,000 levels is a `*SyntaxError`
 ("Nesting too deep (the parser allows 10000 levels)"). A host that
 compiles source it does not trust should still cap its length, and can
-bound the compile in time: `CompileWith`, `CompileScriptWith` and the
-`Context` of `FunctionOptions` take a `context.Context`, and once it is
+bound the compile in time. `CompileWith`, `CompileScriptWith`,
+`CompileInteractiveWith` and the `Context` of `FunctionOptions` take a
+`context.Context`, and once it is
 done the compile stops and returns its error. The parser, the scope pass and
 the compiler look at it every 1,024 statements of a statement list and
 every 1,024 items of the other lists (elements of array and object
@@ -608,6 +609,47 @@ with an existing global binding throws before any code runs.
 `SetGlobal` writes to the global object. After a script declares `let x`,
 the global lexical binding `x` shadows a value set with `SetGlobal("x", …)`
 (ECMA-262 9.1.1.4.1).
+
+### Interactive scripts
+
+Use `CompileInteractive(name, source)` for successive submissions on one
+runtime. It reserves `await` at the top level and allows `for await` loops.
+The script's global bindings, closures and strictness rules work as above.
+Give each submission its own name so errors identify its source.
+`CompileInteractiveWith` also accepts `CompileOptions`, including `Context`
+and `TypeScript`. TypeScript runs in strict mode and stack positions refer
+to the original text.
+
+```go
+s, err := moejs.CompileInteractive("input-1.js",
+	"const values = await Promise.resolve([1, 2, 3]); values.length")
+if err != nil {
+	return err
+}
+v, err := rt.RunScript(s)
+if err != nil {
+	return err
+}
+state, result, _ := moejs.PromiseResult(v) // PromiseFulfilled, 3
+```
+
+Check `s.HasTopLevelAwait()` when handling arbitrary input. If false,
+`RunScript` returns the completion value directly, even if that value is a
+promise such as `Promise.resolve(1)`. If true, the body runs until it
+suspends or finishes. Its promise resolves with the completion value
+(`undefined` for declarations alone) or rejects with the uncaught exception.
+The usual job drain can settle it before `RunScript` returns.
+
+For `PromisePending`, drive the host event loop and check `PromiseResult`
+again before running the next submission. `RunScript` never waits for a
+timer or host callback. `RunScriptContext(ctx, s)` bounds the call and its
+job drain. After it returns, the host controls cancellation of later tasks.
+
+A conflicting declaration fails synchronously before any statement runs.
+A rejection leaves earlier changes in place. For example, if
+`let x = await Promise.reject("failed")` rejects, `x` remains in the
+temporal dead zone for the life of that runtime. Reading it throws a
+`ReferenceError` and declaring it again throws a `SyntaxError`.
 
 ### Functions from source
 

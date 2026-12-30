@@ -254,6 +254,8 @@ type resolver struct {
 	err        *Error
 
 	scriptStrict bool               // the script has a "use strict" directive
+	interactive  bool               // the script allows top-level await
+	scriptAwaits bool               // the script uses top-level await
 	earlyExports bool               // Options.EarlyExports
 	withs        int                // with statements enclosing the code being resolved
 	annexB       map[*FuncDecl]bool // block function declarations Annex B.3.2 applies to
@@ -286,8 +288,8 @@ func resolveModule(m *Module, opts Options) error {
 	})
 }
 
-func resolveScript(s *Script, opts Options) error {
-	r := &resolver{file: s.File, stop: opts.Stop, scriptStrict: s.Strict}
+func resolveScript(s *Script, opts Options, interactive bool) error {
+	r := &resolver{file: s.File, stop: opts.Stop, scriptStrict: s.Strict, interactive: interactive}
 	return r.run(func() {
 		root := r.newScope(ScopeScript, s)
 		s.Scope = root
@@ -301,6 +303,7 @@ func resolveScript(s *Script, opts Options) error {
 		r.finishFrame(r.frames[0])
 		r.markEvalSites()
 		s.HasDirectEval = len(r.evalSites) > 0
+		s.HasTopLevelAwait = r.scriptAwaits
 	})
 }
 

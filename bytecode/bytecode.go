@@ -191,8 +191,8 @@ type Function struct {
 	// Generator marks a generator function (of kind KindMethod: not
 	// constructible); its body starts with GenStart.
 	Generator bool
-	// Async marks an async function, async generator function or module
-	// with top-level await (see compiler/async.go).
+	// Async marks an async function, async generator function, or a module
+	// or interactive script with top-level await (see compiler/async.go).
 	Async bool
 	// ScriptOrModule is set on the root template of a script or module
 	// whose code uses import() or import.meta: they need the script or

@@ -145,7 +145,9 @@ func (c *compiler) links(m *syntax.Module) *bytecode.Links {
 // function): its var and function names are properties of the global
 // object and its let, const and class names bindings of the realm's global
 // declarative environment, both read and written by name. The script is
-// sloppy mode code unless its directive prologue says "use strict".
+// sloppy mode code unless it is TypeScript or starts with "use strict".
+// An interactive script with top-level await returns a promise that
+// resolves with the completion value.
 func CompileScript(s *syntax.Script) (*bytecode.Function, error) {
 	return CompileScriptStop(s, nil)
 }
@@ -166,13 +168,19 @@ func compileScriptWith(s *syntax.Script, stop func() error, noHoist map[*syntax.
 	defer c.release()
 	f := c.newFuncState(nil, nil, bytecode.KindScript, s.Scope)
 	f.out.Strict = s.Strict
+	f.out.Async = s.HasTopLevelAwait
 	f.out.ScriptOrModule = s.HasDirectEval // for its eval code's import()
 	f.out.Source = &bytecode.SourceInfo{Name: s.File.Name, Src: s.File.Src, Start: s.Pos, End: s.End}
 	f.completion = f.alloc()
 	f.emitA(bytecode.LoadUndef, f.completion)
 	f.enterScript(s.Scope)
+	f.asyncStart()
 	f.stmts(s.Body)
-	f.emitA(bytecode.Ret, f.completion)
+	if f.out.Async {
+		f.endBody()
+	} else {
+		f.emitA(bytecode.Ret, f.completion)
+	}
 	return f.finish(), nil
 }
 
