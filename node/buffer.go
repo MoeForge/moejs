@@ -1098,16 +1098,14 @@ func (e *env) bufferIndexOf(this engine.Value, args []engine.Value, forward bool
 		return engine.IntValue(bytes.LastIndexByte(b[:o+1], needle)), nil
 	}
 	enc := encUTF8
-	if !encV.IsUndefined() {
-		if val.IsString() {
+	var needle []byte
+	switch {
+	case val.IsString():
+		if !encV.IsUndefined() {
 			if enc, err = e.encodingOf(encV); err != nil {
 				return undefined, err
 			}
 		}
-	}
-	var needle []byte
-	switch {
-	case val.IsString():
 		b, _ = this.AsObject().BufferData()
 		if s := val.AsString(); s.Len() > 0 && byteLength(enc, s) > len(b) && enc != encBase64 && enc != encBase64URL {
 			// It cannot be in the buffer: no need to encode it.
@@ -1115,6 +1113,17 @@ func (e *env) bufferIndexOf(this engine.Value, args []engine.Value, forward bool
 		}
 		needle = encode(enc, val.AsString())
 	case val.IsObject() && val.AsObject().Class() == engine.ClassTypedArray && e.isUint8Array(val.AsObject()):
+		if !encV.IsUndefined() {
+			s, err := r.ToString(encV)
+			if err != nil {
+				return undefined, err
+			}
+			if name := s.GoString(); name != "" {
+				if parsed, ok := parseEncoding(name); ok {
+					enc = parsed
+				}
+			}
+		}
 		nb, _ := val.AsObject().BufferData()
 		needle = nb
 	default:
@@ -1126,6 +1135,28 @@ func (e *env) bufferIndexOf(this engine.Value, args []engine.Value, forward bool
 		return engine.IntValue(int(o)), nil
 	}
 	if len(b) == 0 || o < 0 || (forward && int(o)+len(needle) > len(b)) || len(needle) > len(b) {
+		return engine.IntValue(-1), nil
+	}
+	if enc == encUTF16LE {
+		matched := needle[:len(needle)&^1]
+		hayLen := len(b) &^ 1
+		if len(matched) == 0 || len(matched) > hayLen {
+			return engine.IntValue(-1), nil
+		}
+		if forward {
+			for i := int(o) &^ 1; i+len(matched) <= hayLen; i += 2 {
+				if bytes.Equal(b[i:i+len(matched)], matched) {
+					return engine.IntValue(i), nil
+				}
+			}
+			return engine.IntValue(-1), nil
+		}
+		i := min(int(o), hayLen-len(matched)) &^ 1
+		for ; i >= 0; i -= 2 {
+			if bytes.Equal(b[i:i+len(matched)], matched) {
+				return engine.IntValue(i), nil
+			}
+		}
 		return engine.IntValue(-1), nil
 	}
 	if forward {
