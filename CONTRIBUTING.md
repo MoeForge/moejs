@@ -67,6 +67,9 @@ test262 directory and how to update the baseline.
 - Keep a pull request to one change, with tests. An engine test can run a
   snippet of JavaScript and compare its result: `TestErrorIsError` in
   `engine/builtin_error_test.go` is a short example.
+- Avoid over-engineering. Reuse or extend what is there first. Add
+  exported functions, types, options, flags or abstractions only when
+  needed. Keep the public API as small as the change allows.
 - Run `gofmt`, `go vet` and the tests above before you open it.
 - When a pull request implements a feature that test262 tags, add the tag
   to `bench/test262/features.go` and regenerate the baseline with
