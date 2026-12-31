@@ -67,7 +67,7 @@ func TestCompileContext(t *testing.T) {
 			return err
 		}},
 		{"interactive", func(ctx context.Context) error {
-			_, err := moejs.CompileInteractiveWith("in.ts", "let x: number = await 0;\n"+statements, moejs.CompileOptions{TypeScript: true, Context: ctx})
+			_, err := moejs.CompileInteractive("in.ts", "let x: number = await 0;\n"+statements, moejs.CompileOptions{TypeScript: true, Context: ctx})
 			return err
 		}},
 		{"function", func(ctx context.Context) error {

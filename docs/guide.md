@@ -557,10 +557,10 @@ Compiling takes time linear in the length of the source, however deep the
 nesting, and nesting deeper than 10,000 levels is a `*SyntaxError`
 ("Nesting too deep (the parser allows 10000 levels)"). A host that
 compiles source it does not trust should still cap its length, and can
-bound the compile in time. `CompileWith`, `CompileScriptWith`,
-`CompileInteractiveWith` and the `Context` of `FunctionOptions` take a
-`context.Context`, and once it is
-done the compile stops and returns its error. The parser, the scope pass and
+bound the compile in time. Set `CompileOptions.Context` for `CompileWith`,
+`CompileScriptWith` or `CompileInteractive`, or `FunctionOptions.Context`
+for a function. When the context ends, compilation stops and returns its
+error. The parser, the scope pass and
 the compiler look at it every 1,024 statements of a statement list and
 every 1,024 items of the other lists (elements of array and object
 literals, arguments, parameters, operators of a chain of binary ones,
@@ -612,21 +612,26 @@ the global lexical binding `x` shadows a value set with `SetGlobal("x", …)`
 
 ### Interactive scripts
 
-Use `CompileInteractive(name, source)` for successive submissions on one
+Use `CompileInteractive(name, source, opts)` for successive submissions on one
 runtime. It reserves `await` at the top level and allows `for await` loops.
 The script's global bindings, closures and strictness rules work as above.
 Give each submission its own name so errors identify its source.
-`CompileInteractiveWith` also accepts `CompileOptions`, including `Context`
-and `TypeScript`. TypeScript runs in strict mode and stack positions refer
-to the original text.
+Set `CompileOptions.TypeScript` for TypeScript input. It runs in strict
+mode and stack positions refer to the original text.
 
 ```go
 s, err := moejs.CompileInteractive("input-1.js",
-	"const values = await Promise.resolve([1, 2, 3]); values.length")
+	"const values = await Promise.resolve([1, 2, 3]); values.length",
+	moejs.CompileOptions{Context: ctx})
 if err != nil {
 	return err
 }
-v, err := rt.RunScript(s)
+var v moejs.Value
+err = rt.RunContext(ctx, func(rt *moejs.Runtime) error {
+	var err error
+	v, err = rt.RunScript(s)
+	return err
+})
 if err != nil {
 	return err
 }
@@ -642,8 +647,13 @@ The usual job drain can settle it before `RunScript` returns.
 
 For `PromisePending`, drive the host event loop and check `PromiseResult`
 again before running the next submission. `RunScript` never waits for a
-timer or host callback. `RunScriptContext(ctx, s)` bounds the call and its
-job drain. After it returns, the host controls cancellation of later tasks.
+timer or host callback. In the example, `RunContext` bounds the call and
+its job drain. After it returns, the host controls cancellation of later tasks.
+
+If a microtask throws during the drain, `RunScript` returns `undefined`
+and a `*moejs.Exception`. The submission can still resume. For example,
+in `queueMicrotask(() => { throw 7 }); await gate; globalThis.ran = true`,
+fulfilling `gate` later sets `ran` even though the caller received no promise.
 
 A conflicting declaration fails synchronously before any statement runs.
 A rejection leaves earlier changes in place. For example, if

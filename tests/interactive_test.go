@@ -13,7 +13,7 @@ import (
 
 func interactive(t *testing.T, name, src string, async bool) *moejs.Script {
 	t.Helper()
-	s, err := moejs.CompileInteractive(name, src)
+	s, err := moejs.CompileInteractive(name, src, moejs.CompileOptions{})
 	require.NoError(t, err)
 	require.Equal(t, name, s.Name())
 	require.Equal(t, async, s.HasTopLevelAwait())
@@ -118,26 +118,68 @@ func TestInteractiveErrors(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ReferenceError", name.String())
 
+	// Only the interactive grammar accepts both with and top-level await.
+	v = run(`with ({}) { await 0; Math.missing() }`, true)
+	msg, err := rt.Get(submissionResult(t, v, moejs.PromiseRejected), "message")
+	require.NoError(t, err)
+	assert.Equal(t, "Math.missing is not a function", msg.String())
+
 	p := run(`x++; let stuck = await Promise.reject("bad"); x++`, true)
 	assert.Equal(t, "bad", submissionResult(t, p, moejs.PromiseRejected).String())
 	rt.ReleaseCallData()
 	assert.Equal(t, moejs.Int(2), run("x", false))
 	throws("typeof stuck", false, "ReferenceError")
 	throws("let stuck = await 3", true, "SyntaxError")
+
+	// Annex B publishes read before the block finishes initializing x.
+	p = run(`{ function read() { return x } let x = await Promise.reject("failed") }`, true)
+	assert.Equal(t, "failed", submissionResult(t, p, moejs.PromiseRejected).String())
+	throws("read()", false, "ReferenceError")
+
+	gate, resolve, _ := rt.NewPromise()
+	require.NoError(t, rt.SetGlobal("gate", gate))
+	p = run(`{ function read() { return x } let x = await gate }`, true)
+	submissionResult(t, p, moejs.PromisePending)
+	throws("read()", false, "ReferenceError")
+	require.NoError(t, resolve(moejs.Int(42)))
+	submissionResult(t, p, moejs.PromiseFulfilled)
+	assert.Equal(t, moejs.Int(42), run("read()", false))
+}
+
+func TestInteractiveJobError(t *testing.T) {
+	rt := moejs.NewRuntime(moejs.Options{})
+	gate, resolve, _ := rt.NewPromise()
+	require.NoError(t, rt.SetGlobal("gate", gate))
+	const src = `queueMicrotask(() => { throw 7 }); await gate; globalThis.ran = true`
+	v, err := rt.RunScript(interactive(t, "job.js", src, true))
+	var exc *moejs.Exception
+	require.ErrorAs(t, err, &exc)
+	assert.Equal(t, moejs.Int(7), exc.Value)
+	assert.True(t, v.IsUndefined())
+
+	// The job error hides the promise, but the submission can still resume.
+	ran := mustScript(t, "globalThis.ran")
+	v, err = rt.RunScript(ran)
+	require.NoError(t, err)
+	assert.True(t, v.IsUndefined())
+	require.NoError(t, resolve(moejs.Undefined()))
+	v, err = rt.RunScript(ran)
+	require.NoError(t, err)
+	assert.Equal(t, moejs.Bool(true), v)
 }
 
 func TestInteractiveTypeScript(t *testing.T) {
 	rt := moejs.NewRuntime(moejs.Options{})
 	opts := moejs.CompileOptions{TypeScript: true, Context: t.Context()}
-	s, err := moejs.CompileInteractiveWith("input.ts", `type N = number;
+	s, err := moejs.CompileInteractive("input.ts", `type N = number;
 const n: N = await Promise.resolve(6);
 n as N`, opts)
 	require.NoError(t, err)
 	require.True(t, s.HasTopLevelAwait())
-	p, err := rt.RunScriptContext(t.Context(), s)
+	p, err := rt.RunScript(s)
 	require.NoError(t, err)
 	assert.Equal(t, moejs.Int(6), submissionResult(t, p, moejs.PromiseFulfilled))
-	s, err = moejs.CompileInteractiveWith("fail.ts", `const x: number = await n;
+	s, err = moejs.CompileInteractive("fail.ts", `const x: number = await n;
   throw new Error("oops");`, opts)
 	require.NoError(t, err)
 	p, err = rt.RunScript(s)
@@ -145,7 +187,7 @@ n as N`, opts)
 	stack, err := rt.Get(submissionResult(t, p, moejs.PromiseRejected), "stack")
 	require.NoError(t, err)
 	assert.Contains(t, stack.String(), "fail.ts:2:9")
-	_, err = moejs.CompileInteractiveWith("strict.ts", "await 0;\nwith ({}) {}", opts)
+	_, err = moejs.CompileInteractive("strict.ts", "await 0;\nwith ({}) {}", opts)
 	var se *moejs.SyntaxError
 	require.ErrorAs(t, err, &se)
 	assert.Equal(t, "strict.ts", se.File)
@@ -164,16 +206,19 @@ func TestInteractiveEventLoop(t *testing.T) {
 	s := interactive(t, "timer.js", `const value = await new Promise(resolve => setTimeout(resolve, 0, 21)); value * 2`, true)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	p, err := rt.RunScriptContext(ctx, s)
-	require.NoError(t, err)
+	var p moejs.Value
+	run := func(rt *moejs.Runtime) error {
+		var err error
+		p, err = rt.RunScript(s)
+		return err
+	}
+	require.NoError(t, rt.RunContext(ctx, run))
 	submissionResult(t, p, moejs.PromisePending)
-	cancel() // RunScriptContext's cancellation scope has ended.
+	cancel() // RunContext's cancellation scope has ended.
 	rt.ReleaseCallData()
 	require.NoError(t, loop.Run(nil))
 	assert.Equal(t, moejs.Int(42), submissionResult(t, p, moejs.PromiseFulfilled))
-	v, err := rt.RunScriptContext(ctx, s)
-	assert.ErrorIs(t, err, context.Canceled)
-	assert.True(t, v.IsUndefined())
+	assert.ErrorIs(t, rt.RunContext(ctx, run), context.Canceled)
 }
 
 func TestInteractiveLimits(t *testing.T) {

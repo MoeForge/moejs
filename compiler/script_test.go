@@ -20,7 +20,7 @@ func compileScript(t *testing.T, src string) *bytecode.Function {
 
 func TestScriptInteractive(t *testing.T) {
 	const src = `var v = f(); let l = await v; function f() { return 1 } { function b() {} } l`
-	s, err := syntax.ParseInteractive("in.js", src, syntax.Options{})
+	s, err := syntax.ParseScript("in.js", src, syntax.Options{Interactive: true})
 	require.NoError(t, err)
 	fn, err := CompileScript(s)
 	require.NoError(t, err)
@@ -37,7 +37,7 @@ func TestScriptInteractive(t *testing.T) {
 	}, fn.Extra.Globals)
 
 	const syncSrc = `async function f() { return await 1 } f()`
-	s, err = syntax.ParseInteractive("s.js", syncSrc, syntax.Options{})
+	s, err = syntax.ParseScript("s.js", syncSrc, syntax.Options{Interactive: true})
 	require.NoError(t, err)
 	fn, err = CompileScript(s)
 	require.NoError(t, err)

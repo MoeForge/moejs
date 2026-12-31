@@ -29,7 +29,7 @@ func TestParseInteractive(t *testing.T) {
 		{`const f = async () => await 2; ({await: f}).await`, false, false},
 		{`function f() { var await = 3; return await }`, false, false},
 	} {
-		s, err := ParseInteractive("in.js", tc.src, Options{})
+		s, err := ParseScript("in.js", tc.src, Options{Interactive: true})
 		require.NoError(t, err, tc.src)
 		assert.Equal(t, ScopeScript, s.Scope.Kind, tc.src)
 		assert.Equal(t, tc.strict, s.Strict, tc.src)
@@ -41,7 +41,7 @@ func TestParseInteractive(t *testing.T) {
 		`"use strict"; with ({}) { await 1 }`, `class C { x = await 1 }`,
 		`class C { static { await 1 } }`, `function f(x = await 1) {}`,
 	} {
-		_, err := ParseInteractive("in.js", src, Options{})
+		_, err := ParseScript("in.js", src, Options{Interactive: true})
 		require.ErrorAs(t, err, new(*Error), src)
 	}
 	assert.False(t, parseScript(t, `var await = 1; await`).HasTopLevelAwait)

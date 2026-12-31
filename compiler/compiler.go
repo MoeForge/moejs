@@ -177,7 +177,7 @@ func compileScriptWith(s *syntax.Script, stop func() error, noHoist map[*syntax.
 	f.asyncStart()
 	f.stmts(s.Body)
 	if f.out.Async {
-		f.endBody()
+		f.asyncEnd()
 	} else {
 		f.emitA(bytecode.Ret, f.completion)
 	}

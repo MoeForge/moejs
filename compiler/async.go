@@ -39,7 +39,12 @@ func (f *funcState) asyncStart() {
 	}
 	f.genReg = f.alloc()
 	f.emitA(bytecode.LoadThis, f.genReg)
-	f.retReg, f.retLbl = f.alloc(), f.newLabel()
+	if f.completion >= 0 {
+		// A script falls through to asyncEnd with its completion value.
+		f.retReg = f.completion
+	} else {
+		f.retReg, f.retLbl = f.alloc(), f.newLabel()
+	}
 	f.asyncTry = f.pc()
 }
 
@@ -52,8 +57,8 @@ func (f *funcState) asyncReturn(reg int) {
 	f.emitA(bytecode.Ret, reg)
 }
 
-// asyncEnd emits the epilogue of an async function body at retLbl: the
-// promise resolves with retReg, and the catch-all handler rejects it.
+// asyncEnd emits the epilogue of an async body. The promise resolves
+// with retReg, and the catch-all handler rejects it.
 func (f *funcState) asyncEnd() {
 	end := f.pc()
 	f.asyncReturn(f.retReg)

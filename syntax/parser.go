@@ -85,18 +85,8 @@ func ParseModule(name, src string, opts Options) (*Module, error) {
 // as a TypeScript module is, and has no HTML-like comments: it is how the
 // compiler reads the TypeScript of a function's parameters and body.
 func ParseScript(name, src string, opts Options) (*Script, error) {
-	return parseScriptSource(name, src, opts, false)
-}
-
-// ParseInteractive parses a script with await reserved at the top level.
-// The script keeps its global scope and its usual strictness rules.
-func ParseInteractive(name, src string, opts Options) (*Script, error) {
-	return parseScriptSource(name, src, opts, true)
-}
-
-func parseScriptSource(name, src string, opts Options, interactive bool) (*Script, error) {
 	p := newParser(name, src, opts.Stop, false)
-	p.awaitKw = interactive
+	p.awaitKw = opts.Interactive
 	if opts.TypeScript {
 		p.ts, p.tsx = true, &tsShared{}
 		p.html, p.strict = false, true
@@ -105,7 +95,7 @@ func parseScriptSource(name, src string, opts Options, interactive bool) (*Scrip
 	if err := p.run(func() { s.Program = p.parseProgram(); s.Strict = p.strict }); err != nil {
 		return nil, err
 	}
-	if err := resolveScript(s, opts, interactive); err != nil {
+	if err := resolveScript(s, opts); err != nil {
 		return nil, err
 	}
 	return s, nil

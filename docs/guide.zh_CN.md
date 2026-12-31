@@ -331,8 +331,9 @@ rt := moejs.NewRuntime(moejs.Options{Importer: imp}) // 所有运行时共用一
 Node 返回的是类型被替换成空白的文本。
 
 编译时间和源码长度成正比，与嵌套深度无关；嵌套超过 10,000 层返回 `*SyntaxError`（"Nesting too deep (the parser allows 10000 levels)"）。
-宿主编译不可信的源码时仍应限制长度，也可以限制编译时间。`CompileWith`、`CompileScriptWith`、`CompileInteractiveWith` 和 `FunctionOptions` 的 `Context`
-接受一个 `context.Context`，它结束后编译随即停止并返回它的错误。解析器、作用域分析和编译器在每个语句列表中每 1,024 条语句、在其他
+宿主编译不可信的源码时仍应限制长度，也可以限制编译时间。调用 `CompileWith`、`CompileScriptWith` 或 `CompileInteractive`
+时设置 `CompileOptions.Context`，编译函数时设置 `FunctionOptions.Context`。上下文结束后编译随即停止并返回它的错误。
+解析器、作用域分析和编译器在每个语句列表中每 1,024 条语句、在其他
 列表（数组和对象字面量的元素、实参、形参、一串二元运算符，联合、交叉类型和接口、对象类型、元组类型的成员）中每 1,024 项检查一次，所以一条很长的
 语句也会同样及时地停下。`Runtime.Interrupt` 不能中止宿主自己调用的编译。
 
@@ -372,19 +373,24 @@ resolve := func(referrer moejs.Referrer, specifier string) (*moejs.Module, error
 
 ### 交互式脚本
 
-在同一个运行时里逐次提交代码时，用 `CompileInteractive(name, source)` 编译每次输入。
+在同一个运行时里逐次提交代码时，用 `CompileInteractive(name, source, opts)` 编译每次输入。
 脚本顶层的 `await` 是关键字，可以使用 `await` 表达式和 `for await` 循环。
 全局绑定、闭包和严格模式规则与上面的脚本相同。给每次提交取不同的文件名，方便从报错位置找到对应的源码。
-`CompileInteractiveWith` 还接受 `CompileOptions`，包括 `Context` 和 `TypeScript`。
-TypeScript 以严格模式运行，栈追踪中的位置指向原始输入。
+输入为 TypeScript 时，设置 `CompileOptions.TypeScript`。代码以严格模式运行，栈追踪中的位置指向原始输入。
 
 ```go
 s, err := moejs.CompileInteractive("input-1.js",
-	"const values = await Promise.resolve([1, 2, 3]); values.length")
+	"const values = await Promise.resolve([1, 2, 3]); values.length",
+	moejs.CompileOptions{Context: ctx})
 if err != nil {
 	return err
 }
-v, err := rt.RunScript(s)
+var v moejs.Value
+err = rt.RunContext(ctx, func(rt *moejs.Runtime) error {
+	var err error
+	v, err = rt.RunScript(s)
+	return err
+})
 if err != nil {
 	return err
 }
@@ -397,8 +403,12 @@ state, result, _ := moejs.PromiseResult(v) // PromiseFulfilled，结果为 3
 `RunScript` 返回前会按通常规则执行队列中的作业，因此返回时 promise 可能已经落定。
 
 如果状态为 `PromisePending`，宿主应推进事件循环，再用 `PromiseResult` 检查结果，等 promise 落定后再运行下一次提交。
-`RunScript` 不会阻塞等待定时器或宿主回调。`RunScriptContext(ctx, s)` 的取消范围包括本次调用及其执行的队列作业。
+`RunScript` 不会阻塞等待定时器或宿主回调。上例中，`RunContext` 的取消范围包括本次调用及其执行的队列作业。
 调用返回后，后续任务的取消由宿主负责。
+
+如果执行队列中的微任务时抛出异常，`RunScript` 会返回 `undefined` 和一个 `*moejs.Exception`。
+挂起的脚本仍然可以继续执行。例如，运行 `queueMicrotask(() => { throw 7 }); await gate; globalThis.ran = true`
+时，调用方虽然没有拿到 promise，但之后兑现 `gate` 仍会把 `ran` 设为 `true`。
 
 声明冲突会在任何语句执行前同步报错。promise 被拒绝时，之前的修改仍然生效。
 例如，`let x = await Promise.reject("failed")` 被拒绝后，`x` 在这个运行时的整个生命周期内都处于暂时性死区。

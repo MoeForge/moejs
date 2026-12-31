@@ -421,12 +421,7 @@ func (f *funcState) endBody() {
 		f.emitNone(bytecode.RetUndef)
 		return
 	}
-	if f.completion >= 0 {
-		// An async script resolves with its last completion on fallthrough.
-		f.emitMove(f.retReg, f.completion)
-	} else {
-		f.emitA(bytecode.LoadUndef, f.retReg)
-	}
+	f.emitA(bytecode.LoadUndef, f.retReg)
 	f.bind(f.retLbl)
 	if f.out.Async {
 		f.asyncEnd()

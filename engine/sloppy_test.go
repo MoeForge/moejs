@@ -86,12 +86,12 @@ func TestScriptInteractiveSuspension(t *testing.T) {
 	r := NewRealm()
 	gate := r.NewHostPromise()
 	r.Global.DefineOwnDataFast(r, key(r, "gate"), ObjectValue(gate), attrDefault)
-	s, err := syntax.ParseInteractive("in.js", `
+	s, err := syntax.ParseScript("in.js", `
 		var before = read();
 		function read() { return typeof after }
 		let x = await gate;
 		var after = x + 1;
-		after`, syntax.Options{})
+		after`, syntax.Options{Interactive: true})
 	require.NoError(t, err)
 	code, err := compiler.CompileScript(s)
 	require.NoError(t, err)

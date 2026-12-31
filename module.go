@@ -61,7 +61,7 @@ func CompileTS(name, source string) (*Module, error) {
 }
 
 // CompileOptions are the options of CompileWith, CompileScriptWith and
-// CompileInteractiveWith.
+// CompileInteractive.
 type CompileOptions struct {
 	// TypeScript compiles TypeScript, as CompileTS does. A script of
 	// TypeScript is strict mode code, as a module is.

@@ -26,13 +26,13 @@ type Script struct {
 // mode code unless it starts with a "use strict" directive. Bad source,
 // including features the engine does not support yet, is a *SyntaxError.
 func CompileScript(name, source string) (*Script, error) {
-	return compileScript(name, source, CompileOptions{}, syntax.ParseScript)
+	return compileScript(name, source, syntax.Options{})
 }
 
 // CompileScriptWith is CompileScript with the options of opts (see
 // CompileWith). A TypeScript script is strict mode code.
 func CompileScriptWith(name, source string, opts CompileOptions) (*Script, error) {
-	return compileScript(name, source, opts, syntax.ParseScript)
+	return compileScript(name, source, syntax.Options{TypeScript: opts.TypeScript, Stop: stopFunc(opts.Context)})
 }
 
 // CompileInteractive compiles one submission for a runtime that hosts a
@@ -40,30 +40,22 @@ func CompileScriptWith(name, source string, opts CompileOptions) (*Script, error
 // await expressions and for await loops. Script rules for declarations,
 // strict mode and this still apply. Use Script.HasTopLevelAwait to tell
 // whether RunScript returns a promise for the submission.
-func CompileInteractive(name, source string) (*Script, error) {
-	return compileScript(name, source, CompileOptions{}, syntax.ParseInteractive)
+// TypeScript submissions are strict mode code.
+func CompileInteractive(name, source string, opts CompileOptions) (*Script, error) {
+	return compileScript(name, source, syntax.Options{Interactive: true, TypeScript: opts.TypeScript, Stop: stopFunc(opts.Context)})
 }
 
-// CompileInteractiveWith is CompileInteractive with the options of opts
-// (see CompileWith). TypeScript submissions are strict mode code.
-func CompileInteractiveWith(name, source string, opts CompileOptions) (*Script, error) {
-	return compileScript(name, source, opts, syntax.ParseInteractive)
-}
-
-type scriptParser func(string, string, syntax.Options) (*syntax.Script, error)
-
-func compileScript(name, source string, opts CompileOptions, parse scriptParser) (*Script, error) {
-	stop := stopFunc(opts.Context)
-	if stop != nil {
-		if err := stop(); err != nil {
+func compileScript(name, source string, opts syntax.Options) (*Script, error) {
+	if opts.Stop != nil {
+		if err := opts.Stop(); err != nil {
 			return nil, err
 		}
 	}
-	s, err := parse(name, source, syntax.Options{TypeScript: opts.TypeScript, Stop: stop})
+	s, err := syntax.ParseScript(name, source, opts)
 	if err != nil {
 		return nil, syntaxError(err)
 	}
-	code, err := compiler.CompileScriptStop(s, stop)
+	code, err := compiler.CompileScriptStop(s, opts.Stop)
 	if err != nil {
 		return nil, syntaxError(err)
 	}
@@ -130,6 +122,7 @@ func (s *Script) Name() string { return s.name }
 // HasTopLevelAwait reports whether an interactive submission contains
 // await or for await outside any function. It is false for a synchronous
 // script even when its completion value happens to be a promise.
+// Like Name, it requires a successfully compiled Script.
 func (s *Script) HasTopLevelAwait() bool { return s.code.Async }
 
 func (*Script) referrer() {}
@@ -146,6 +139,8 @@ func (*Script) referrer() {}
 // resolves with the completion value or rejects if the body throws.
 // RunScript does not wait for the host to settle pending promises. Drive
 // the event loop and check PromiseResult before the next submission.
+// If a queued job throws, RunScript returns undefined and the exception.
+// A suspended submission can still resume after that error.
 // A rejection leaves earlier changes in place. If a lexical initializer
 // rejects, its binding stays uninitialized for the life of the runtime.
 //
@@ -173,20 +168,4 @@ func (rt *Runtime) RunScript(s *Script) (res Value, err error) {
 		res, err = r.RunScript(s.code)
 	}
 	return res, r.ReleaseJobs(err)
-}
-
-// RunScriptContext runs s under RunContext. Cancellation covers execution
-// and the jobs drained before RunScript returns. A pending promise may
-// resume later under the control of the host.
-func (rt *Runtime) RunScriptContext(ctx context.Context, s *Script) (Value, error) {
-	var v Value
-	err := rt.RunContext(ctx, func(r *Runtime) error {
-		var err error
-		v, err = r.RunScript(s)
-		return err
-	})
-	if err != nil {
-		return engine.Undefined(), err
-	}
-	return v, nil
 }

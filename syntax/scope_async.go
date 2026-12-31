@@ -12,8 +12,8 @@ func (r *resolver) checkAwait(pos int) {
 			r.firstAwait = pos
 		}
 		r.module.Async = true
-	case fn == nil && r.interactive:
-		r.scriptAwaits = true
+	case fn == nil && r.interactive != nil:
+		r.interactive.HasTopLevelAwait = true
 	case fn == nil || !fn.IsAsync:
 		r.fail(pos, "await is only valid in async functions and the top level bodies of modules")
 	case len(r.inParams) > 0 && r.inParams[len(r.inParams)-1].frame == n:
