@@ -621,6 +621,43 @@ Go 值，跳过文本和字符串复制。其他值，比如带 `toJSON` 的值�
 
 settle 函数只能在使用运行时的那个 goroutine 上调用。要从其他 goroutine 兑现 promise，用下面的 `eventloop` 包。
 
+### 异步任务的宿主上下文
+
+用 `rt.SetAsyncContextTracker(t)` 可以把回调归到注册它的请求。例如 A 调用 `shared.then(record)`，B 等待
+`shared`，C 兑现它。处理函数在 A 的上下文里运行，`await` 后的代码在 B 的上下文里运行，最后恢复到 C。
+如果 A 定义了一个异步函数，B 调用它，那么函数执行到 `await` 时捕获的是 B。
+
+实现 `moejs.AsyncContextTracker` 时，可以用栈保存请求 ID。
+
+```go
+type requests struct {
+	current string
+	stack   []string
+}
+
+func (r *requests) Capture() any { return r.current }
+func (r *requests) Enter(token any) {
+	r.stack = append(r.stack, r.current)
+	r.current = token.(string)
+}
+func (r *requests) Exit() {
+	i := len(r.stack) - 1
+	r.current, r.stack = r.stack[i], r.stack[:i]
+}
+```
+
+安装一次追踪器，在宿主每次调用前设置 `current`。注册 Promise 回调（包括 `then`、`catch`、`finally` 和组合方法的回调）
+以及每次执行原生 `await` 时都会调用 `Capture`。`queueMicrotask` 回调和接纳 thenable 的任务在入队时捕获上下文。
+追踪范围包括 `for await`、`Array.fromAsync` 和动态 `import()` 用到的任务。
+
+异步生成器内部的原生 `await` 会捕获上下文。排队等待的 `next`、`return` 和 `throw` 请求不会各自捕获上下文。
+定时器、投递的任务和其他 goroutine 的上下文由宿主另行管理。
+
+追踪器的方法在使用运行时的 goroutine 上执行，不能 panic，也不能重入运行时。即使抛出异常、发生中断或宿主函数 panic，
+每次 `Enter` 都有对应的 `Exit`。从未运行的任务两者都不会调用。引擎不检查宿主保存的令牌。启用 `MemoryLimit` 时，
+用 `rt.AddLiveRoots` 报告令牌持有的 JavaScript 值。默认关闭追踪。`rt.SetAsyncContextTracker(nil)` 停止捕获新的上下文，
+已经捕获的任务仍使用原来的追踪器。
+
 ### 错误
 
 JavaScript 抛出的异常以 `*Exception` 返回。`Name()` 和 `Message()` 读取抛出值的 `name` 和 `message` 数据属性，抛出的是原始值时就用这个值本身。

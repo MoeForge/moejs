@@ -340,7 +340,7 @@ func (r *Realm) asyncFromSyncContinue(s *asyncFromSyncIter, res Value, p *Object
 	if wrapper != nil {
 		r.performPromiseThen(wrapper, &x.re)
 	} else {
-		r.enqueue(job{reaction: &x.re, arg: v})
+		r.enqueueNew(job{reaction: &x.re, arg: v})
 	}
 	return ObjectValue(p), nil
 }

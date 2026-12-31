@@ -1006,6 +1006,50 @@ throws. A host rejects a promise with it to give JavaScript the same
 The settle functions run only on the goroutine that uses the runtime. The
 `eventloop` package (below) settles promises from other goroutines.
 
+### Host context across asynchronous jobs
+
+Use `rt.SetAsyncContextTracker(t)` to attribute callbacks to the request
+that registered them. For example, A calls `shared.then(record)`, B awaits
+`shared`, and C resolves it. The handler runs under A, the code after
+`await` runs under B, and the host returns to C. An async function defined
+by A and called by B captures B when it awaits.
+
+An implementation of `moejs.AsyncContextTracker` can keep a stack of request IDs.
+
+```go
+type requests struct {
+	current string
+	stack   []string
+}
+
+func (r *requests) Capture() any { return r.current }
+func (r *requests) Enter(token any) {
+	r.stack = append(r.stack, r.current)
+	r.current = token.(string)
+}
+func (r *requests) Exit() {
+	i := len(r.stack) - 1
+	r.current, r.stack = r.stack[i], r.stack[:i]
+}
+```
+
+Install the tracker once and set `current` before each host call. Capture
+runs when a Promise reaction is registered (`then`, `catch`, `finally` and
+combinators), at each native `await`, and when a `queueMicrotask` callback
+or thenable adoption job is queued. This includes the jobs used by
+`for await`, `Array.fromAsync` and dynamic `import()`.
+
+Native `await` inside an async generator captures context. Queued `next`,
+`return` and `throw` requests have no separate context of their own.
+The host manages timers, posted tasks and other goroutines separately.
+
+The methods run on the runtime goroutine. They must never panic or reenter
+the runtime. Every `Enter` has a matching `Exit`, even on a throw, interrupt
+or host panic. Work that never runs has neither. Tokens are opaque to the
+engine. With `MemoryLimit`, report JavaScript values kept by tokens through
+`rt.AddLiveRoots`. Tracking is off by default. `rt.SetAsyncContextTracker(nil)`
+stops new captures. Already captured jobs keep their original tracker.
+
 ### Errors
 
 A JavaScript throw comes back as an `*Exception`. `Name()` and `Message()`

@@ -253,7 +253,7 @@ func (r *Realm) resolvePromiseErr(p *Object, v Value) error {
 	}
 	if pi := r.promise; pi != nil {
 		if r.nativeThen(v.AsObject(), pi) {
-			r.enqueue(job{promise: p, arg: v, fn: pi.then})
+			r.enqueueNew(job{promise: p, arg: v, fn: pi.then})
 			return nil
 		}
 		if r.notThenable(v.AsObject(), pi) {
@@ -274,7 +274,7 @@ func (r *Realm) resolvePromiseErr(p *Object, v Value) error {
 		r.settlePromise(p, v, false)
 		return nil
 	}
-	r.enqueue(job{promise: p, arg: v, fn: then.AsObject()})
+	r.enqueueNew(job{promise: p, arg: v, fn: then.AsObject()})
 	return nil
 }
 
@@ -310,6 +310,9 @@ func (r *Realm) settlePromise(p *Object, v Value, rejected bool) {
 
 // performPromiseThen implements PerformPromiseThen with the reaction re.
 func (r *Realm) performPromiseThen(p *Object, re *promiseReaction) {
+	if t := r.asyncTracker(); t != nil {
+		re = r.trackJob(t, re, nil, nil)
+	}
 	d := dataOf(p, kindPromise)
 	switch d.state {
 	case PromisePending:

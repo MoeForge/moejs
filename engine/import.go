@@ -198,7 +198,7 @@ func (r *Realm) importCall(root *funcMeta, specifier Value) (Value, error) {
 	}
 	d := &dynamicImport{promise: p, specifier: s, module: module, hooks: h}
 	d.re.reactor = d
-	r.enqueue(job{reaction: &d.re})
+	r.enqueueNew(job{reaction: &d.re})
 	return ObjectValue(p), nil
 }
 
@@ -275,11 +275,11 @@ func (r *Realm) linkAndEvaluate(d *dynamicImport) error {
 		} else if v, ok = r.thrownValue(err); !ok {
 			v = r.hostErrorValue(err)
 		}
-		r.enqueue(job{reaction: &d.re, arg: v, rejected: true})
+		r.enqueueNew(job{reaction: &d.re, arg: v, rejected: true})
 	case p != nil:
 		r.performPromiseThen(p, &d.re)
 	default:
-		r.enqueue(job{reaction: &d.re, arg: Undefined()})
+		r.enqueueNew(job{reaction: &d.re, arg: Undefined()})
 	}
 	return nil
 }

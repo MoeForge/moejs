@@ -50,6 +50,8 @@ type jobState struct {
 	queue    []job
 	head     int // queue[head:] is still to run
 	draining bool
+	// A captured job may still be running after tracking is disabled.
+	asyncEntered bool
 	// result is what the call whose return drains the queue returned,
 	// which only its Go frame holds: under a memory limit, a root of the
 	// measurements made between the jobs (endJob, betweenJobs).
@@ -62,6 +64,8 @@ type jobState struct {
 	// makes first (asyncFrame.promiseSettled, resumeFrame). A Go panic out
 	// of the job leaves it, for RestoreCallState and DropJobs to drop.
 	af *asyncFrame
+	// asyncTracker is allocated only while tracking is enabled.
+	asyncTracker *asyncTracker
 }
 
 // jobState returns the realm's job state, creating it on first use.
@@ -315,6 +319,6 @@ func globalQueueMicrotask(r *Realm, this Value, args []Value) (Value, error) {
 	if !IsCallable(cb) {
 		return Undefined(), r.TypeError("queueMicrotask: %s is not a function", r.DisplayString(cb))
 	}
-	r.enqueue(job{fn: cb.AsObject()})
+	r.enqueueNew(job{fn: cb.AsObject()})
 	return Undefined(), nil
 }
