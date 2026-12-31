@@ -26,6 +26,11 @@ the request's arguments. A request is done after its last `Call`, `ToGo`,
 `Call` leaves this step to the host. A request that runs several hooks then
 converts its data once, and a host without a pool skips the step.
 
+A buffered channel can hold idle runtimes. Use `select` with a `default` case
+to take and return them without blocking. If the channel is empty, create a
+runtime, install the host functions and load the shared module. If the
+channel is full when the request ends, discard the extra runtime.
+
 Values already returned stay valid. Data the module stored stays alive along
 with everything it references, so an object the module kept from an argument
 can keep the whole argument alive. A `json.RawMessage` is copied when it
