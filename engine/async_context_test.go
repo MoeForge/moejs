@@ -25,18 +25,12 @@ func TestAsyncContextSizes(t *testing.T) {
 		{"thenPromise", unsafe.Sizeof(thenPromise{}), 144},
 		{"asyncFrame", unsafe.Sizeof(asyncFrame{}), 160},
 		{"job", unsafe.Sizeof(job{}), 48},
-		{"Realm", unsafe.Sizeof(Realm{}), 288},
-		{"realmLazy", unsafe.Sizeof(realmLazy{}), 160},
 		{"jobState", unsafe.Sizeof(jobState{}), 112},
 		{"asyncGenerator", unsafe.Sizeof(asyncGenerator{}), 224},
 		{"asyncGenRequest", unsafe.Sizeof(asyncGenRequest{}), 40},
 	} {
 		t.Logf("%s %d B", c.name, c.got)
 		assert.Equal(t, c.want, c.got, c.name)
-	}
-	for _, n := range []int{4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 26, 30, 34, 38, 46, 54, 62} {
-		_, size := allocAsyncFrame(n)
-		assert.Equal(t, uintptr(160+n*16), size, "registers %d", n)
 	}
 }
 

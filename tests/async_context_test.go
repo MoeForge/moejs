@@ -2,7 +2,9 @@ package tests
 
 import (
 	"errors"
+	"runtime"
 	"testing"
+	"weak"
 
 	"github.com/MoeForge/moejs"
 	"github.com/stretchr/testify/assert"
@@ -116,16 +118,9 @@ func TestAsyncContextJobs(t *testing.T) {
 			scope("B"); done(1);`, "AA"},
 		{"fromAsync", `let done; const p = new Promise(r => done = r);
 			Array.fromAsync([p, 1], record); scope("B"); done(1);`, "AA"},
-		{"generator", `let done; const p = new Promise(r => done = r);
-			const it = (async function* () {
-				await p; record(); yield 1; record(); await 0; record();
-				try { yield 2 } catch { record() }
-			})();
-			it.next(); scope("B"); it.next(); scope("C"); it.throw(1);
-			scope("D"); it.return({then(f) { record(); f(1) }}); done();`, "ABBCD"},
-		{"generator return", `let done; const p = new Promise(r => done = r);
-			const it = (async function* () { try { await p; yield 1 } finally { record() } })();
-			it.next(); scope("B"); it.return(2); done();`, "B"},
+		{"generator await", `let done; const p = new Promise(r => done = r);
+			(async function* () { await p; record() })().next();
+			scope("B"); done();`, "A"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rt, s := trackedRuntime(t, moejs.Options{})
@@ -173,6 +168,66 @@ func TestAsyncContextImport(t *testing.T) {
 	}
 	assert.Equal(t, "AAAAAA", s.trace)
 	assert.Equal(t, 11, s.enters) // link, completion and then for each, plus await and module completion
+}
+
+func TestAsyncContextReplace(t *testing.T) {
+	rt := moejs.NewRuntime(moejs.Options{})
+	a, b := &scopeTracker{current: "A"}, &scopeTracker{current: "B"}
+	var seen []string
+	require.NoError(t, rt.SetGlobal("record", moejs.NativeFunc(func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+		seen = append(seen, a.current+b.current)
+		return moejs.Undefined(), nil
+	})))
+	rt.SetAsyncContextTracker(a)
+	_, err := rt.RunScript(mustScript(t, `let done; const shared = new Promise(r => done = r); shared.then(record)`))
+	require.NoError(t, err)
+	rt.SetAsyncContextTracker(b)
+	_, err = rt.RunScript(mustScript(t, `shared.then(record)`))
+	require.NoError(t, err)
+	a.current, b.current = "X", "Y"
+	_, err = rt.RunScript(mustScript(t, `done()`))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"AY", "XB"}, seen)
+	for _, s := range []*scopeTracker{a, b} {
+		assert.Equal(t, 1, s.captures)
+		assert.Equal(t, 1, s.enters)
+	}
+	a.check(t, "X")
+	b.check(t, "Y")
+}
+
+type tokenTracker struct {
+	token weak.Pointer[[64]byte]
+}
+
+func (s *tokenTracker) Capture() any {
+	token := new([64]byte)
+	s.token = weak.Make(token)
+	return token
+}
+
+func (*tokenTracker) Enter(any) {}
+func (*tokenTracker) Exit()     {}
+
+func TestAsyncContextTokenReleased(t *testing.T) {
+	rt := moejs.NewRuntime(moejs.Options{})
+	s := &tokenTracker{}
+	rt.SetAsyncContextTracker(s)
+	derived, err := rt.RunScript(mustScript(t, `let done; const shared = new Promise(r => done = r); shared.then(x => x)`))
+	require.NoError(t, err)
+	token := s.token
+	runtime.GC()
+	require.NotNil(t, token.Value(), "pending reaction lost its token")
+	_, err = rt.RunScript(mustScript(t, `done(1)`))
+	require.NoError(t, err)
+	runtime.GC()
+	runtime.GC()
+	assert.Nil(t, token.Value(), "derived promise retained the completed reaction's token")
+	state, _, ok := moejs.PromiseResult(derived)
+	require.True(t, ok)
+	assert.Equal(t, moejs.PromiseFulfilled, state)
+	runtime.KeepAlive(derived)
+	runtime.KeepAlive(rt)
 }
 
 func TestAsyncContextDisable(t *testing.T) {

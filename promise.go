@@ -87,10 +87,10 @@ func (rt *Runtime) SetPromiseRejectionTracker(f func(p Value, op PromiseRejectio
 }
 
 // SetAsyncContextTracker installs t for new Promise reactions (including
-// then, catch and finally), native awaits, queued async generator requests,
-// thenable adoption, dynamic imports and queueMicrotask. Passing nil stops
-// capture. Already captured work keeps its tracker and token. Every Enter
-// has a matching Exit, including on exceptions, interrupts and host panics.
+// then, catch and finally), native awaits, thenable adoption, dynamic
+// imports and queueMicrotask. Passing nil stops capture. Already captured
+// work keeps its tracker and token. Every Enter has a matching Exit,
+// including on exceptions, interrupts and host panics.
 // Work that never runs has neither. Under MemoryLimit, report JavaScript
 // values kept by host tokens through AddLiveRoots.
 func (rt *Runtime) SetAsyncContextTracker(t AsyncContextTracker) {

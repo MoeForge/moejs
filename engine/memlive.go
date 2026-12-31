@@ -1355,9 +1355,7 @@ func (w *liveWalker) internal(x any) {
 		for i := range x.queue {
 			q := &x.queue[i]
 			w.value(q.value)
-			if q.context != nil {
-				w.size += int64(unsafe.Sizeof(*q.context))
-			}
+			w.value(q.mode)
 			w.object(q.promise)
 		}
 	case *asyncFromSyncIter:

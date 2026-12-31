@@ -602,9 +602,12 @@ func (r *requests) Exit() {
 }
 ```
 
-安装一次追踪器，在宿主每次调用前设置 `current`。注册 Promise 回调（包括 `catch`、`finally` 和组合方法的回调）、
-每次执行原生 `await` 时都会调用 `Capture`。`queueMicrotask`、接纳 thenable 的任务和排队等待的异步生成器请求在入队时捕获上下文。
-追踪范围包括 `for await`、`Array.fromAsync` 和 `import()` 用到的任务。定时器、投递的任务和其他 goroutine 的上下文由宿主另行管理。
+安装一次追踪器，在宿主每次调用前设置 `current`。注册 Promise 回调（包括 `then`、`catch`、`finally` 和组合方法的回调）
+以及每次执行原生 `await` 时都会调用 `Capture`。`queueMicrotask` 回调和接纳 thenable 的任务在入队时捕获上下文。
+追踪范围包括 `for await`、`Array.fromAsync` 和动态 `import()` 用到的任务。
+
+异步生成器内部的原生 `await` 会捕获上下文。排队等待的 `next`、`return` 和 `throw` 请求不会各自捕获上下文。
+定时器、投递的任务和其他 goroutine 的上下文由宿主另行管理。
 
 追踪器的方法在使用运行时的 goroutine 上执行，不能 panic，也不能重入运行时。即使抛出异常、发生中断或宿主函数 panic，
 每次 `Enter` 都有对应的 `Exit`。从未运行的任务两者都不会调用。引擎不检查宿主保存的令牌。启用 `MemoryLimit` 时，

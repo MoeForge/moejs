@@ -90,10 +90,9 @@ func (r *Realm) asyncOp(fd *FunctionData, base int, w uint32, pc int) (int, erro
 		if err != nil {
 			return pc, err
 		}
-		if len(ag.queue) > 0 && ag.queue[0].context == nil {
-			// Continue in place unless the next request has its own
-			// context. agResumed switches contexts before resuming.
-			regs[a], regs[a+1] = ag.queue[0].value, ag.queue[0].mode()
+		if len(ag.queue) > 0 {
+			// The next request is already queued: continue with it.
+			regs[a], regs[a+1] = ag.queue[0].value, ag.queue[0].mode
 			return pc, nil
 		}
 		g := &ag.g
@@ -128,19 +127,11 @@ func (r *Realm) await(fd *FunctionData, base int, w uint32) (*genFrame, []Value,
 	regs := st.stack[base:top:top]
 	a, b := int(uint8(w>>8)), int(uint8(w>>16))
 	v := regs[a]
-	var p *Object
-	// Neither a primitive nor a plain native promise can run a getter.
-	// Keep the register window across these common awaits.
-	if isPromise(v) && r.promise != nil && r.plainPromise(v.AsObject(), r.promise) {
-		p = v.AsObject()
-	} else if v.IsObject() {
-		var err error
-		p, err = r.awaitTarget(v)
-		if err != nil {
-			return nil, nil, err
-		}
-		regs = st.stack[base:top:top] // a getter may have grown the stack
+	p, err := r.awaitTarget(v)
+	if err != nil {
+		return nil, nil, err
 	}
+	regs = st.stack[base:top:top]
 	var g *genFrame
 	var re *promiseReaction
 	if fd.code.Async && !fd.code.Generator {
@@ -152,15 +143,10 @@ func (r *Realm) await(fd *FunctionData, base int, w uint32) (*genFrame, []Value,
 			regs[b] = asyncFrameValue(af)
 		} else if af = x.asAsyncFrame(); !af.g.runs(fd) {
 			return nil, nil, r.wrongKind(w, "the async function or generator its frame runs")
-		} else if lz := r.lazy; lz != nil {
-			// The drain resets the queue on taking the last job. Only
-			// that job's own frame can continue in place, and tracking
-			// needs a fresh capture and resumption at each await.
-			if j := lz.jobs; j != nil && len(j.queue) == 0 && j.af == af && j.asyncFlags == 0 {
-				if res, mode, ok := r.awaitNext(j, p, v); ok {
-					regs[a], regs[a+1] = res, mode
-					return nil, nil, nil
-				}
+		} else if j := r.resumingJob(af); j != nil && j.head == len(j.queue) && j.asyncTracker == nil && !j.asyncEntered {
+			if res, mode, ok := r.awaitNext(j, p, v); ok {
+				regs[a], regs[a+1] = res, mode
+				return nil, nil, nil
 			}
 		}
 		g, re = &af.g, &af.re
@@ -205,7 +191,8 @@ func (r *Realm) newAsyncFrame(fd *FunctionData, this Value, n int) *asyncFrame {
 // of v, whose promise awaitTarget made p (nil: v is no thenable), when the
 // reaction job the Await would queue is the next job to run: the operand is
 // no thenable or p is settled, and no job is queued (j.queue is empty, as
-// the caller checks first). The frame's
+// the caller checks first). Tracking needs a separate job at each await,
+// even when the current job's tracker has been disabled. The frame's
 // suspension would then return to the drain (endJob), which ends the job
 // and runs that one next, resuming the frame with the result. awaitNext
 // does what the drain does in between, ClearKeptObjects, and returns the
@@ -281,6 +268,16 @@ func (r *Realm) awaitTarget(v Value) (*Object, error) {
 	p := r.newPromise()
 	r.enqueueNew(job{promise: p, arg: v, fn: then.AsObject()})
 	return p, nil
+}
+
+// resumingJob returns the job state when the running job resumed the call
+// whose state is af, else nil. A frame holding its call's state runs from
+// that job, and its suspension returns to the drain (awaitNext).
+func (r *Realm) resumingJob(af *asyncFrame) *jobState {
+	if lz := r.lazy; lz != nil && lz.jobs != nil && lz.jobs.af == af {
+		return lz.jobs
+	}
+	return nil
 }
 
 // promiseSettled resumes the awaiting call with the awaited promise's

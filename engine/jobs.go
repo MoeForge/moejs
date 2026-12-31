@@ -50,9 +50,8 @@ type jobState struct {
 	queue    []job
 	head     int // queue[head:] is still to run
 	draining bool
-	// asyncFlags prevents in-place await while capturing or restoring
-	// context, including a job captured before tracking was disabled.
-	asyncFlags uint8
+	// A captured job may still be running after tracking is disabled.
+	asyncEntered bool
 	// result is what the call whose return drains the queue returned,
 	// which only its Go frame holds: under a memory limit, a root of the
 	// measurements made between the jobs (endJob, betweenJobs).
@@ -88,13 +87,6 @@ func (j *jobState) pending() bool {
 func (r *Realm) enqueue(jb job) {
 	j := r.jobState()
 	j.queue = append(j.queue, jb)
-	r.jobsPending = true
-}
-
-// enqueueReaction queues an already registered reaction. Reuse the job
-// state found at registration or for the whole list at settlement.
-func (r *Realm) enqueueReaction(j *jobState, re *promiseReaction, v Value, rejected bool) {
-	j.queue = append(j.queue, job{reaction: re, arg: v, rejected: rejected})
 	r.jobsPending = true
 }
 

@@ -982,10 +982,13 @@ func (r *requests) Exit() {
 ```
 
 Install the tracker once and set `current` before each host call. Capture
-runs at registration for Promise reactions (including `catch`, `finally`
-and combinators), at each native `await`, and at enqueue for
-`queueMicrotask`, thenable adoption and queued async generator requests.
-This includes jobs used by `for await`, `Array.fromAsync` and `import()`.
+runs when a Promise reaction is registered (`then`, `catch`, `finally` and
+combinators), at each native `await`, and when a `queueMicrotask` callback
+or thenable adoption job is queued. This includes the jobs used by
+`for await`, `Array.fromAsync` and dynamic `import()`.
+
+Native `await` inside an async generator captures context. Queued `next`,
+`return` and `throw` requests have no separate context of their own.
 The host manages timers, posted tasks and other goroutines separately.
 
 The methods run on the runtime goroutine. They must never panic or reenter
