@@ -58,6 +58,217 @@ func TestGoStringZeroCopy(t *testing.T) {
 	assert.Equal(t, g, got)
 }
 
+func TestStringUTF8(t *testing.T) {
+	deepWideRope := func() *String {
+		s := FromGoString("中")
+		for i := range 80 {
+			if i%2 == 0 {
+				s = ropeOf(s, FromGoString("a"))
+			} else {
+				s = ropeOf(s, FromGoString("😀"))
+			}
+		}
+		return s
+	}
+	deepWant := "中" + strings.Repeat("a😀", 40)
+	largeASCII := strings.Repeat("a", max(jsonPlainMin, 64<<10))
+
+	for _, tc := range []struct {
+		name       string
+		makeString func() *String
+		want       string
+		check      func(t *testing.T, s *String)
+		keepLazy   bool
+		keepUnflat bool
+	}{
+		{
+			name:       "empty",
+			makeString: func() *String { return EmptyString() },
+			want:       "",
+		},
+		{
+			name:       "ASCII",
+			makeString: func() *String { return FromGoString("abc") },
+			want:       "abc",
+			check:      func(t *testing.T, s *String) { require.Equal(t, strASCII, s.kind) },
+		},
+		{
+			name:       "UTF-16",
+			makeString: func() *String { return FromUTF16([]uint16{0xD83D, 0xDE00, 0xD800, 'a', 0xDC00}) },
+			want:       "😀\uFFFDa\uFFFD",
+			check:      func(t *testing.T, s *String) { require.Equal(t, strUTF16, s.kind) },
+		},
+		{
+			name:       "lazy valid UTF-8",
+			makeString: func() *String { return FromHostString("中文😀") },
+			want:       "中文😀",
+			check:      func(t *testing.T, s *String) { require.True(t, s.isLazy()) },
+			keepLazy:   true,
+		},
+		{
+			name:       "lazy large ASCII",
+			makeString: func() *String { return FromHostString(largeASCII) },
+			want:       largeASCII,
+			check:      func(t *testing.T, s *String) { require.True(t, s.isLazy()) },
+			keepLazy:   true,
+		},
+		{
+			name:       "lazy invalid UTF-8",
+			makeString: func() *String { return FromHostString("a\xff\xfeb") },
+			want:       "a\uFFFD\uFFFDb",
+			check:      func(t *testing.T, s *String) { require.True(t, s.isLazy()) },
+		},
+		{
+			name:       "lazy JSON verbatim",
+			makeString: func() *String { return newLazyString(`hello\nworld`, lazyJSONVerbatim) },
+			want:       "hello\nworld",
+			check: func(t *testing.T, s *String) {
+				require.True(t, s.isLazy())
+				require.Equal(t, lazyJSONVerbatim, s.lazyMode())
+			},
+		},
+		{
+			name:       "lazy JSON contents",
+			makeString: func() *String { return newLazyString(`中\n\u4e2d😀`, lazyJSONContents) },
+			want:       "中\n中😀",
+			check: func(t *testing.T, s *String) {
+				require.True(t, s.isLazy())
+				require.Equal(t, lazyJSONContents, s.lazyMode())
+			},
+		},
+		{
+			name:       "lazy WTF-8 lone surrogate",
+			makeString: func() *String { return newLazyString("a\xed\xa0\x80b", lazyWTF8) },
+			want:       "a\uFFFDb",
+			check: func(t *testing.T, s *String) {
+				require.True(t, s.isLazy())
+				require.Equal(t, lazyWTF8, s.lazyMode())
+			},
+		},
+		{
+			name:       "lazy WTF-8 valid UTF-8",
+			makeString: func() *String { return newLazyString("中文😀", lazyWTF8) },
+			want:       "中文😀",
+			check: func(t *testing.T, s *String) {
+				require.True(t, s.isLazy())
+				require.Equal(t, lazyWTF8, s.lazyMode())
+			},
+			keepLazy: true,
+		},
+		{
+			name: "ASCII rope",
+			makeString: func() *String {
+				return ropeOf(FromGoString(strings.Repeat("a", 40)), FromGoString(strings.Repeat("b", 40)))
+			},
+			want:  strings.Repeat("a", 40) + strings.Repeat("b", 40),
+			check: func(t *testing.T, s *String) { require.Equal(t, strRope, s.kind) },
+		},
+		{
+			name: "wide rope cross-leaf surrogate",
+			makeString: func() *String {
+				return ropeOf(FromUTF16([]uint16{'x', 0xD83D}), FromUTF16([]uint16{0xDE00, 'y'}))
+			},
+			want:       "x😀y",
+			check:      func(t *testing.T, s *String) { require.Equal(t, strRope, s.kind) },
+			keepUnflat: true,
+		},
+		{
+			name:       "deep wide rope",
+			makeString: deepWideRope,
+			want:       deepWant,
+			check:      func(t *testing.T, s *String) { require.Equal(t, strRope, s.kind) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.makeString()
+			if tc.check != nil {
+				tc.check(t, s)
+			}
+
+			got := s.UTF8()
+			require.NotNil(t, got)
+			require.Equal(t, tc.want, string(got))
+			if tc.keepLazy {
+				require.Nil(t, cacheOf(s), "UTF8 must not decode valid lazy UTF-8")
+			}
+			if tc.keepUnflat {
+				_, published := s.published()
+				require.False(t, published, "UTF8 must not flatten wide rope")
+			}
+			for i := range got {
+				got[i] ^= 0xFF
+			}
+			require.Equal(t, tc.want, s.GoString())
+
+			// AppendUTF8 into nil.
+			s2 := tc.makeString()
+			appNil := s2.AppendUTF8(nil)
+			require.Equal(t, tc.want, string(appNil))
+			if tc.want == "" {
+				require.Nil(t, appNil)
+			}
+			for i := range appNil {
+				appNil[i] ^= 0xFF
+			}
+			require.Equal(t, tc.want, s2.GoString())
+
+			// AppendUTF8 with existing prefix (causes grow).
+			s3 := tc.makeString()
+			withPre := s3.AppendUTF8([]byte("pre:"))
+			require.Equal(t, "pre:"+tc.want, string(withPre))
+			if tc.keepLazy {
+				require.Nil(t, cacheOf(s3), "AppendUTF8 must not decode valid lazy UTF-8")
+			}
+			if tc.keepUnflat {
+				_, published := s3.published()
+				require.False(t, published, "AppendUTF8 must not flatten wide rope")
+			}
+			for i := range withPre {
+				withPre[i] ^= 0xFF
+			}
+			require.Equal(t, tc.want, s3.GoString())
+
+			// AppendUTF8 into pre-sized buffer reuses backing array.
+			buf := make([]byte, 0, len(tc.want)+8)
+			buf = append(buf, "ok:"[:3]...)
+			ptr := unsafe.SliceData(buf)
+			gotBuf := s3.AppendUTF8(buf)
+			require.Equal(t, "ok:"+tc.want, string(gotBuf))
+			require.Equal(t, ptr, unsafe.SliceData(gotBuf))
+			for i := range gotBuf {
+				gotBuf[i] ^= 0xFF
+			}
+			require.Equal(t, tc.want, s3.GoString())
+		})
+	}
+}
+
+var utf8BytesSink []byte
+
+func BenchmarkStringUTF8(b *testing.B) {
+	text := FromUTF16(utf16.Encode([]rune(strings.Repeat("中文😀", 1024))))
+	b.Run("ViaGoString", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			utf8BytesSink = []byte(text.GoString())
+		}
+	})
+	b.Run("Direct", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			utf8BytesSink = text.UTF8()
+		}
+	})
+	b.Run("AppendReuse", func(b *testing.B) {
+		buf := make([]byte, 0, len(text.UTF8()))
+		b.ReportAllocs()
+		for b.Loop() {
+			buf = text.AppendUTF8(buf[:0])
+			utf8BytesSink = buf
+		}
+	})
+}
+
 func TestGoStringLoneSurrogates(t *testing.T) {
 	cases := []struct {
 		name string

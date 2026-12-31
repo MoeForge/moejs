@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -260,13 +261,12 @@ outer:
 	return -1
 }
 
-// ropeGoString is GoString of the rope s with a UTF-16 leaf, encoding its
-// leaves to UTF-8 without the flat copy of its units: one pass measures the
-// result, the next writes it. ok is false when every leaf is ASCII, whose
-// flattened bytes are the Go string itself, or the rope is too deep.
+// appendRopeUTF8 measures and appends the UTF-8 encoding of s's leaves to dst
+// without flattening. It returns false for an all-ASCII rope or when the walk
+// exceeds its depth limit.
 //
 //go:noinline
-func ropeGoString(s *String) (string, bool) {
+func appendRopeUTF8(dst []byte, s *String) ([]byte, bool) {
 	var w ropeWalk
 	w.next = s
 	var v String
@@ -274,7 +274,7 @@ func ropeGoString(s *String) (string, bool) {
 	for {
 		f, ok := w.leaf(&v)
 		if !ok {
-			return "", false
+			return nil, false
 		}
 		if f == nil {
 			break
@@ -290,10 +290,16 @@ func ropeGoString(s *String) (string, bool) {
 		n += k
 	}
 	if !wide {
-		return "", false
+		return nil, false
 	}
-	n += loneLen(hi)
-	b := make([]byte, 0, n)
+	need := n + loneLen(hi)
+	if cap(dst)-len(dst) < need {
+		if len(dst) == 0 {
+			dst = make([]byte, 0, need)
+		} else {
+			dst = slices.Grow(dst, need)
+		}
+	}
 	w = ropeWalk{next: s}
 	hi = 0
 	for {
@@ -303,17 +309,17 @@ func ropeGoString(s *String) (string, bool) {
 		}
 		if f.kind == strASCII {
 			if hi != 0 {
-				b, hi = utf8.AppendRune(b, utf8.RuneError), 0
+				dst, hi = utf8.AppendRune(dst, utf8.RuneError), 0
 			}
-			b = append(b, f.s...)
+			dst = append(dst, f.s...)
 			continue
 		}
-		b, hi = appendUTF8(b, f.units(), hi)
+		dst, hi = appendUTF8(dst, f.units(), hi)
 	}
 	if hi != 0 {
-		b = utf8.AppendRune(b, utf8.RuneError)
+		dst = utf8.AppendRune(dst, utf8.RuneError)
 	}
-	return bytesString(b), true
+	return dst, true
 }
 
 // loneLen is the length of what a pending high surrogate hi (0 for none)
