@@ -127,11 +127,19 @@ func (r *Realm) await(fd *FunctionData, base int, w uint32) (*genFrame, []Value,
 	regs := st.stack[base:top:top]
 	a, b := int(uint8(w>>8)), int(uint8(w>>16))
 	v := regs[a]
-	p, err := r.awaitTarget(v)
-	if err != nil {
-		return nil, nil, err
+	var p *Object
+	// Neither a primitive nor a plain native promise can run a getter.
+	// Keep the register window across these common awaits.
+	if v.IsObject() && r.promise != nil && r.plainPromise(v.AsObject(), r.promise) {
+		p = v.AsObject()
+	} else if v.IsObject() {
+		var err error
+		p, err = r.awaitTarget(v)
+		if err != nil {
+			return nil, nil, err
+		}
+		regs = st.stack[base:top:top] // a getter may have grown the stack
 	}
-	regs = st.stack[base:top:top]
 	var g *genFrame
 	var re *promiseReaction
 	if fd.code.Async && !fd.code.Generator {
