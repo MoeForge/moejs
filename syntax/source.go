@@ -19,6 +19,9 @@ type Options struct {
 	// this variant of an import-free module only when an import cycle can
 	// call into it before its body ran (engine.LinkOptions.EarlyExports).
 	EarlyExports bool
+	// Interactive reserves await at the top level of a script and
+	// permits await expressions and for await loops there.
+	Interactive bool
 	// TypeScript makes the parser read TypeScript, whose type syntax it
 	// erases: the tree is the one the type-erased JavaScript gives, with
 	// every position in the TypeScript text. Import specifiers used only as

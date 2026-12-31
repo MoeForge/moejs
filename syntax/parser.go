@@ -22,7 +22,7 @@ type parser struct {
 	lexer
 	stop     func() error // Options.Stop
 	isModule bool
-	awaitKw  bool // await is a keyword: in modules and async functions
+	awaitKw  bool // await is a keyword in this context
 	yieldKw  bool // yield is a keyword in sloppy code: in generators
 	ts       bool // TypeScript (Options.TypeScript): tsx holds its state
 	prevEnd  int  // end offset of the previously consumed token
@@ -86,6 +86,7 @@ func ParseModule(name, src string, opts Options) (*Module, error) {
 // compiler reads the TypeScript of a function's parameters and body.
 func ParseScript(name, src string, opts Options) (*Script, error) {
 	p := newParser(name, src, opts.Stop, false)
+	p.awaitKw = opts.Interactive
 	if opts.TypeScript {
 		p.ts, p.tsx = true, &tsShared{}
 		p.html, p.strict = false, true
@@ -167,8 +168,8 @@ var reclassifiable = func() (t [256]bool) {
 }()
 
 // reclassify turns the current reserved-word token into an Identifier where
-// the context does not reserve it: await outside modules and async
-// functions, yield in sloppy code outside generators, and the strict-mode
+// the context does not reserve it: await where awaitKw is false,
+// yield in sloppy code outside generators, and the strict-mode
 // reserved words in sloppy code. `let` stays KwLet; the statement parser
 // tells a sloppy-mode `let` identifier from a declaration. An escaped
 // spelling (EscapedWord) becomes an Identifier under the same rule.

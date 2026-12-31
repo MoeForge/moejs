@@ -115,6 +115,9 @@ func parseSource(name, src string) *syntax.Program {
 	if s, err := syntax.ParseScript(name, src, syntax.Options{}); err == nil {
 		return &s.Program
 	}
+	if s, err := syntax.ParseScript(name, src, syntax.Options{Interactive: true}); err == nil {
+		return &s.Program
+	}
 	return nil
 }
 

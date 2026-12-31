@@ -26,7 +26,7 @@ import (
 // iterators with separate call, await and result-check ops.
 
 // asyncBody reports whether f compiles an async function body, the body
-// with the promise epilogue (a module with top-level await is one).
+// with the promise epilogue (including modules and scripts with top-level await).
 func (f *funcState) asyncBody() bool { return f.out.Async && !f.out.Generator }
 
 // asyncStart begins an async function body after its prologue: genReg
@@ -39,7 +39,12 @@ func (f *funcState) asyncStart() {
 	}
 	f.genReg = f.alloc()
 	f.emitA(bytecode.LoadThis, f.genReg)
-	f.retReg, f.retLbl = f.alloc(), f.newLabel()
+	if f.completion >= 0 {
+		// A script falls through to asyncEnd with its completion value.
+		f.retReg = f.completion
+	} else {
+		f.retReg, f.retLbl = f.alloc(), f.newLabel()
+	}
 	f.asyncTry = f.pc()
 }
 
@@ -52,8 +57,8 @@ func (f *funcState) asyncReturn(reg int) {
 	f.emitA(bytecode.Ret, reg)
 }
 
-// asyncEnd emits the epilogue of an async function body at retLbl: the
-// promise resolves with retReg, and the catch-all handler rejects it.
+// asyncEnd emits the epilogue of an async body. The promise resolves
+// with retReg, and the catch-all handler rejects it.
 func (f *funcState) asyncEnd() {
 	end := f.pc()
 	f.asyncReturn(f.retReg)

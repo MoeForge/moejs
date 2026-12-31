@@ -82,6 +82,39 @@ func TestSloppyThis(t *testing.T) {
 	})
 }
 
+func TestScriptInteractiveSuspension(t *testing.T) {
+	r := NewRealm()
+	gate := r.NewHostPromise()
+	r.Global.DefineOwnDataFast(r, key(r, "gate"), ObjectValue(gate), attrDefault)
+	s, err := syntax.ParseScript("in.js", `
+		var before = read();
+		function read() { return typeof after }
+		let x = await gate;
+		var after = x + 1;
+		after`, syntax.Options{Interactive: true})
+	require.NoError(t, err)
+	code, err := compiler.CompileScript(s)
+	require.NoError(t, err)
+	p, err := r.RunScript(code)
+	require.NoError(t, err)
+	require.True(t, p.IsObject())
+	state, _, ok := p.AsObject().PromiseResult()
+	require.True(t, ok)
+	require.Equal(t, PromisePending, state)
+	assert.Equal(t, "undefined,true", runScriptsIn(t, r, `[before, "after" in globalThis].join()`))
+	assert.Equal(t, "ReferenceError: Cannot access 'x' before initialization", runScriptsIn(t, r, "typeof x"))
+
+	r.HoldJobs()
+	require.NoError(t, r.SettlePromise(gate, IntValue(41), false))
+	state, _, _ = p.AsObject().PromiseResult()
+	assert.Equal(t, PromisePending, state)
+	require.NoError(t, r.ReleaseJobs(nil))
+	state, result, _ := p.AsObject().PromiseResult()
+	assert.Equal(t, PromiseFulfilled, state)
+	assert.Equal(t, IntValue(42), result)
+	assert.Equal(t, "41,42,number", runScriptsIn(t, r, `[x, after, read()].join()`))
+}
+
 // TestScriptCompletion checks a script's completion value, which only
 // expression statements set; the statements whose completion is
 // UpdateEmpty(C, undefined) yield undefined when their body has no value,

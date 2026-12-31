@@ -410,6 +410,8 @@ func (r *Realm) EvaluateModuleAsync(code *bytecode.Function) (*ModuleEnv, *Objec
 }
 
 // RunScript runs a compiled script and returns its completion value.
+// For a script with top-level await (code.Async), the result is a promise
+// that resolves with the completion value or rejects if the body throws.
 // GlobalDeclarationInstantiation runs first (sloppy.go): its var and
 // function declarations become properties of the global object and its let,
 // const and class declarations bindings of the realm's global declarative

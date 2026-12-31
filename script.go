@@ -14,9 +14,9 @@ import (
 // installs.
 func init() { engine.SetCompiler(compiler.Hook{}) }
 
-// Script is a compiled classic script. It is immutable: any number of
-// runtimes may run it, concurrently, and a runtime may run it more than
-// once.
+// Script is a compiled classic or interactive script. It is immutable.
+// Any number of runtimes may run it concurrently, and a runtime may run
+// it more than once.
 type Script struct {
 	name string
 	code *bytecode.Function
@@ -33,6 +33,16 @@ func CompileScript(name, source string) (*Script, error) {
 // CompileWith). A TypeScript script is strict mode code.
 func CompileScriptWith(name, source string, opts CompileOptions) (*Script, error) {
 	return compileScript(name, source, syntax.Options{TypeScript: opts.TypeScript, Stop: stopFunc(opts.Context)})
+}
+
+// CompileInteractive compiles one submission for a runtime that hosts a
+// sequence of scripts. It reserves await at the top level and allows both
+// await expressions and for await loops. Script rules for declarations,
+// strict mode and this still apply. Use Script.HasTopLevelAwait to tell
+// whether RunScript returns a promise for the submission.
+// TypeScript submissions are strict mode code.
+func CompileInteractive(name, source string, opts CompileOptions) (*Script, error) {
+	return compileScript(name, source, syntax.Options{Interactive: true, TypeScript: opts.TypeScript, Stop: stopFunc(opts.Context)})
 }
 
 func compileScript(name, source string, opts syntax.Options) (*Script, error) {
@@ -106,9 +116,14 @@ func compileFunction(name, params, body string, opts FunctionOptions, ts bool) (
 	return &Script{name: name, code: code}, nil
 }
 
-// Name returns the name given to CompileScript, CompileFunction or
-// CompileFunctionTS.
+// Name returns the source name given at compilation.
 func (s *Script) Name() string { return s.name }
+
+// HasTopLevelAwait reports whether an interactive submission contains
+// await or for await outside any function. It is false for a synchronous
+// script even when its completion value happens to be a promise.
+// Like Name, it requires a successfully compiled Script.
+func (s *Script) HasTopLevelAwait() bool { return s.code.Async }
 
 func (*Script) referrer() {}
 
@@ -118,7 +133,18 @@ func (*Script) referrer() {}
 // bindings that later scripts and the loaded module (before or after Load)
 // see too. A declaration that conflicts with an existing global binding
 // throws before anything runs. The jobs the script queued run before
-// RunScript returns. A throw is an *Exception, an interrupt an
+// the outermost call returns.
+//
+// When s.HasTopLevelAwait() is true, RunScript returns a promise that
+// resolves with the completion value or rejects if the body throws.
+// RunScript does not wait for the host to settle pending promises. Drive
+// the event loop and check PromiseResult before the next submission.
+// If a queued job throws, RunScript returns undefined and the exception.
+// A suspended submission can still resume after that error.
+// A rejection leaves earlier changes in place. If a lexical initializer
+// rejects, its binding stays uninitialized for the life of the runtime.
+//
+// A synchronous throw is an *Exception, an interrupt an
 // *InterruptedError; a script whose bytecode the engine's verifier
 // rejects (a compiler bug) does not run, and the error says why. A nil s,
 // what a failed CompileScript returns, is an error.

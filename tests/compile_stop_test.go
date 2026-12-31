@@ -66,6 +66,10 @@ func TestCompileContext(t *testing.T) {
 			_, err := moejs.CompileScriptWith("s.js", "var x = 0;\n"+statements, moejs.CompileOptions{Context: ctx})
 			return err
 		}},
+		{"interactive", func(ctx context.Context) error {
+			_, err := moejs.CompileInteractive("in.ts", "let x: number = await 0;\n"+statements, moejs.CompileOptions{TypeScript: true, Context: ctx})
+			return err
+		}},
 		{"function", func(ctx context.Context) error {
 			_, err := moejs.CompileFunction("f.js", "x", statements, moejs.FunctionOptions{Context: ctx})
 			return err

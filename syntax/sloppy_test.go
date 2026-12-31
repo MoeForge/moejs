@@ -15,6 +15,40 @@ func parseScript(t *testing.T, src string) *Script {
 	return s
 }
 
+func TestParseInteractive(t *testing.T) {
+	for _, tc := range []struct {
+		src            string
+		strict, awaits bool
+	}{
+		{`await 1`, false, true},
+		{`"use strict"; { await 2 }`, true, true},
+		{`for await (const v of []) {}`, false, true},
+		{`function f(await) { return await } await f(1)`, false, true},
+		{`class C { [await key]() {} }`, false, true},
+		{`async function f() { await 1 } f()`, false, false},
+		{`const f = async () => await 2; ({await: f}).await`, false, false},
+		{`function f() { var await = 3; return await }`, false, false},
+	} {
+		s, err := ParseScript("in.js", tc.src, Options{Interactive: true})
+		require.NoError(t, err, tc.src)
+		assert.Equal(t, ScopeScript, s.Scope.Kind, tc.src)
+		assert.Equal(t, tc.strict, s.Strict, tc.src)
+		assert.Equal(t, tc.awaits, s.HasTopLevelAwait, tc.src)
+	}
+	for _, src := range []string{
+		`import "a"`, `export const x = 1`, `import.meta`, `return 1`, `new.target`,
+		`super()`, `super.x`, `let await = 0`, `function f() { await 1 }`,
+		`"use strict"; with ({}) { await 1 }`, `class C { x = await 1 }`,
+		`class C { static { await 1 } }`, `function f(x = await 1) {}`,
+	} {
+		_, err := ParseScript("in.js", src, Options{Interactive: true})
+		require.ErrorAs(t, err, new(*Error), src)
+	}
+	assert.False(t, parseScript(t, `var await = 1; await`).HasTopLevelAwait)
+	_, err := ParseScript("s.js", "await 1", Options{})
+	assert.Error(t, err)
+}
+
 // scriptFunctions collects every named function of a script.
 func scriptFunctions(s *Script) map[string]*Function {
 	out := map[string]*Function{}

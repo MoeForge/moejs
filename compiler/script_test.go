@@ -18,6 +18,32 @@ func compileScript(t *testing.T, src string) *bytecode.Function {
 	return fn
 }
 
+func TestScriptInteractive(t *testing.T) {
+	const src = `var v = f(); let l = await v; function f() { return 1 } { function b() {} } l`
+	s, err := syntax.ParseScript("in.js", src, syntax.Options{Interactive: true})
+	require.NoError(t, err)
+	fn, err := CompileScript(s)
+	require.NoError(t, err)
+	require.NoError(t, bytecode.VerifyRegisters(fn))
+	assert.Equal(t, bytecode.KindScript, fn.Kind)
+	assert.True(t, fn.Async)
+	assert.False(t, fn.HasArguments)
+	assert.Equal(t, 1, count(fn, bytecode.Await))
+	assert.Equal(t, 1, count(fn, bytecode.AsyncReturn))
+	assert.Equal(t, 1, count(fn, bytecode.AsyncThrow))
+	require.NotNil(t, fn.Extra)
+	assert.Equal(t, &bytecode.GlobalNames{
+		Var: []string{"v"}, Function: []string{"f"}, Lexical: []string{"l"}, AnnexB: []string{"b"},
+	}, fn.Extra.Globals)
+
+	const syncSrc = `async function f() { return await 1 } f()`
+	s, err = syntax.ParseScript("s.js", syncSrc, syntax.Options{Interactive: true})
+	require.NoError(t, err)
+	fn, err = CompileScript(s)
+	require.NoError(t, err)
+	assert.Equal(t, compileScript(t, syncSrc), fn)
+}
+
 func TestScriptGlobalNames(t *testing.T) {
 	fn := compileScript(t, `var v, f; let l; const c = 1; class K {} function f() {} function g() {} function f() {} { function b() {} }`)
 	require.NotNil(t, fn.Extra)

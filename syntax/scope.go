@@ -253,6 +253,7 @@ type resolver struct {
 	firstAwait int
 	err        *Error
 
+	interactive  *Script            // script that allows top-level await, if any
 	scriptStrict bool               // the script has a "use strict" directive
 	earlyExports bool               // Options.EarlyExports
 	withs        int                // with statements enclosing the code being resolved
@@ -288,6 +289,9 @@ func resolveModule(m *Module, opts Options) error {
 
 func resolveScript(s *Script, opts Options) error {
 	r := &resolver{file: s.File, stop: opts.Stop, scriptStrict: s.Strict}
+	if opts.Interactive {
+		r.interactive = s
+	}
 	return r.run(func() {
 		root := r.newScope(ScopeScript, s)
 		s.Scope = root
@@ -1085,6 +1089,12 @@ func (r *resolver) finishFrame(frame *fnFrame) {
 	early := make(map[*Binding]int, len(infos))
 	for b, info := range infos {
 		early[b] = info.earlyRef
+		// An Annex B block function is callable through the global
+		// object as soon as its declaration executes, even if the
+		// script suspends or throws before the block finishes.
+		if frame.fn == nil && b.AnnexB {
+			early[b] = min(early[b], b.Pos)
+		}
 	}
 	// The host calls a module's exports while its top level awaits, and a
 	// module that requests others, or one compiled with EarlyExports, can
