@@ -26,6 +26,11 @@ the request's arguments. A request is done after its last `Call`, `ToGo`,
 `Call` leaves this step to the host. A request that runs several hooks then
 converts its data once, and a host without a pool skips the step.
 
+A buffered channel can hold idle runtimes. Use `select` with a `default` case
+to take and return them without blocking. If the channel is empty, create a
+runtime, install the host functions and load the shared module. If the
+channel is full when the request ends, discard the extra runtime.
+
 Values already returned stay valid. Data the module stored stays alive along
 with everything it references, so an object the module kept from an argument
 can keep the whole argument alive. A `json.RawMessage` is copied when it
@@ -2201,15 +2206,13 @@ memory limit, tier D can still optimize hot loops. The JIT disables its
 object pool so Go charges each allocation. Low thresholds can spend more
 time compiling than they save, especially when scripts run once.
 
-V8 suite v7, session started on 2026-11-29: single core, 3 rounds, keeping each
-configuration's run with the median total. The default interpreter scored
-**1,442**, baseline JIT **2,486 (1.72×)**, and baseline JIT + tier D
-**3,367 (2.33×)**. Splay's score moves with GC phase. These results do
-not predict short plugin-call performance; the plugin benchmark measures
-those workloads separately.
+On 2026-12-31 we ran V8 suite v7 three times on one core and kept the
+run with the median total for each configuration. The default interpreter
+scored **1,399**, baseline JIT **2,356 (1.68×)** and JIT with tier D
+**3,188 (2.28×)**. Both ratios compare with the default interpreter.
+Splay scores vary with the GC phase.
 
-At 8 workers, JIT increases small-call throughput by 10.5% without input copying and 11.4% with copying, but reduces large agent-request throughput by 5.4% and 5.1%, respectively. Frequent Go fallbacks for dynamic property writes, iteration and builtins cost more than the compiled code saves on the agent workload. See the [guide](guide.md#jit-optional)
-for a runnable example.
+At 8 workers, JIT with tier D processed 13.8% more small requests per second than the interpreter with `ParseJSONString` and 14.6% more with `ParseJSON`. For 100k-token agent requests, JIT throughput was 2.0% lower with `ParseJSONString` and 1.4% lower with `ParseJSON`.
 
 Run the example from the repository root:
 
