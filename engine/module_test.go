@@ -580,6 +580,49 @@ func TestModuleTopLevelAwait(t *testing.T) {
 		assert.Equal(t, 7.0, v.AsNumber())
 	})
 
+	for _, tc := range []struct {
+		name      string
+		source    string
+		unhandled int
+	}{
+		{"throw before await", `throw 7; await 0;`, 0},
+		{"throw after await", `await 0; throw 7;`, 0},
+		{"independent rejection", `Promise.reject(7); throw 7; await 0;`, 1},
+	} {
+		t.Run(tc.name+" keeps evaluation identity", func(t *testing.T) {
+			h := newModuleHost(t, map[string]string{
+				"main": `globalThis.runs++; ` + tc.source,
+			})
+			g, err := h.link("main")
+			require.NoError(t, err)
+			r := NewRealm()
+			runScriptsIn(t, r, `globalThis.runs = 0;`)
+			unhandled := make(map[*Object]bool)
+			r.SetPromiseRejectionTracker(func(p *Object, op PromiseRejectionOperation) {
+				if op == PromiseRejectionReject {
+					unhandled[p] = true
+				} else {
+					delete(unhandled, p)
+				}
+			})
+			r.HoldJobs()
+			_, first, err := r.EvaluateGraph(g)
+			require.NoError(t, err)
+			require.NotNil(t, first)
+			r.promiseReact(first, &reactionLog{})
+			require.NoError(t, r.ReleaseJobs(nil))
+			_, second, err := r.EvaluateGraph(g)
+			require.NoError(t, err)
+			assert.Same(t, first, second)
+			state, value, ok := first.PromiseResult()
+			require.True(t, ok)
+			assert.Equal(t, PromiseRejected, state)
+			assert.Equal(t, 7.0, value.AsNumber())
+			assert.Equal(t, "1", runScriptsIn(t, r, `String(runs)`))
+			assert.Len(t, unhandled, tc.unhandled)
+		})
+	}
+
 	t.Run("pending", func(t *testing.T) {
 		_, _, err := evalGraph(t, map[string]string{
 			"main": `import "b";`,
