@@ -21,7 +21,7 @@ import statistics
 import sys
 from collections import defaultdict
 
-LABEL = {"en": "moejs from the 2026-11-29 source, measured 2026-11-29", "zh": "moejs 为 2026-11-29 的源码，2026-11-29 测量"}
+LABEL = {"en": "moejs from the 2026-12-31 source, measured 2026-12-31", "zh": "moejs 为 2026-12-31 的源码，2026-12-31 测量"}
 MACHINE = {
     "en": "Intel Xeon E5-2699A v4 KVM guest, CPUs 0–7, GOMAXPROCS=8, Debian 13, Go 1.26.6",
     "zh": "Intel Xeon E5-2699A v4 KVM 虚拟机，CPU 0–7，GOMAXPROCS=8，Debian 13，Go 1.26.6",
@@ -47,9 +47,9 @@ WORKERS = [1, 8, 32]
 # The chart's rows: key, style, then name and detail in English and Chinese.
 ROWS = [
     ("moejs-nocopy", "moejs", ("moejs", "reads the caller's string"), ("moejs", "直接读调用方的字符串")),
-    ("moejs", "moejs-light", ("moejs", "copies the input"), ("moejs", "先拷贝一份输入")),
+    ("moejs", "moejs-light", ("moejs", "copies retained strings"), ("moejs", "复制保留的字符串")),
     ("moejs-jit-nocopy", "moejs", ("moejs + JIT", "tier D; caller’s string"), ("moejs + JIT", "tier D；直接读字符串")),
-    ("moejs-jit", "moejs-light", ("moejs + JIT", "tier D; copies input"), ("moejs + JIT", "tier D；拷贝输入")),
+    ("moejs-jit", "moejs-light", ("moejs + JIT", "tier D, copies retained strings"), ("moejs + JIT", "tier D，复制保留的字符串")),
     ("sobek", "other", ("Sobek", ""), ("Sobek", "")),
     ("modernc", "other", ("modernc", "QuickJS translated to Go"), ("modernc", "翻译成 Go 的 QuickJS")),
     ("quickjs-go", "other", ("quickjs-go", "default settings"), ("quickjs-go", "默认设置")),
@@ -78,7 +78,7 @@ TEXT = {
         "foot": [
             "Small: 269 calls to 10 task plugins, about 700 B each. Agent: coding sessions, 350 KB in and out. Image: 25 MB in, 17 MB out.",
             "JIT is optional: -tags moejs_jit (on by default), tier D enabled. Memory includes mapped JIT code pages.",
-            "Median of 3 runs; unstable moejs no-copy image cell: all 11 trials. Memory: peak of 5 snapshots. See docs/performance.md.",
+            "Median of 3 runs (11 for JIT with ParseJSON on one 8 MiB image). Peak of 5 memory snapshots (one 8 MiB image). See docs/performance.md.",
         ],
     },
     "zh": {
@@ -96,7 +96,7 @@ TEXT = {
         "foot": [
             "小请求：10 个任务插件的 269 次调用，每次约 700 B。agent：编码会话，进出各约 350 KB。图片：25 MB 进，17 MB 出。",
             "JIT 为可选项：-tags moejs_jit（默认开启），启用 tier D。内存包含映射的 JIT 机器码页。",
-            "吞吐取 3 轮中位数；moejs no-copy image 波动单元取全部 11 次。内存取 5 次快照峰值。详见 docs/performance.zh_CN.md。",
+            "吞吐取 3 轮中位数（单张 8 MiB 图的 JIT + ParseJSON 取 11 次）。内存取单张 8 MiB 图的 5 次快照峰值。详见 docs/performance.zh_CN.md。",
         ],
     },
 }

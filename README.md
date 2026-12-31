@@ -14,7 +14,7 @@ A JavaScript runtime in pure Go, for running JavaScript plugins inside Go progra
 </div>
 
 moejs supports modern JavaScript, including ES modules, classes,
-async/await, Proxy and BigInt, and passes all 79,385 test262 tests it runs.
+async/await, Proxy and BigInt, and passes all 80,971 test262 tests it runs.
 
 The default build uses the pure-Go interpreter. An experimental JIT can
 be enabled separately; the measurements below show both configurations.
@@ -25,44 +25,46 @@ be enabled separately; the measurements below show both configurations.
   <img src="docs/assets/plugin-bench.en.png" alt="Plugin throughput and memory for the default moejs interpreter, optional JIT and other engines">
 </p>
 
-Every plugin row was measured in the same session starting on **2026-11-29**: Xeon E5-2699A v4 KVM, CPUs 0–7, `GOMAXPROCS=8`, Go 1.26.6; throughput is the median of 3 runs (11 for the unstable default no-copy image cell, detailed in the performance document), memory the peak of 5 snapshots. The chart and table show throughput at 8 workers and memory with one 8 MiB image at 32 workers. `moejs` is the default interpreter; `moejs + JIT` is optional, built with `-tags moejs_jit` (the JIT on by default), tier D enabled. No-copy rows use `ParseJSONString`; other moejs rows use `ParseJSON`. JIT memory includes code pages; modernc has no in-use memory figure.
+On **2026-12-31** we measured all engines on a Xeon E5-2699A v4 KVM guest with CPUs 0–7, `GOMAXPROCS=8` and Go 1.26.6. The chart and table show median throughput at 8 workers. The chart uses 3 trials per result, except for JIT with `ParseJSON` on the 8 MiB image, where it uses all 11 trials. Memory is the peak of 5 snapshots at 32 workers processing one 8 MiB image per request.
+
+`moejs` uses the default interpreter. `moejs + JIT` uses `-tags moejs_jit` with tier D enabled. The “no copy” rows use `ParseJSONString` to read the caller’s string. Other moejs rows use `ParseJSON`, which reads bytes directly and copies only the string data it retains. Memory includes JIT code pages. The modernc allocator has no in-use figure.
 
 | Engine | Small requests/s | Agent requests/s | 8 MiB image requests/s | Memory at 32 workers (MiB) |
 |---|--:|--:|--:|--:|
-| moejs (no copy) | 209,123 | 5,969 | 566 | 379 |
-| moejs | 195,739 | 4,651 | 275 | 1,147 |
-| moejs + JIT (no copy) | 231,033 | 5,649 | 574 | 379 |
-| moejs + JIT | 218,101 | 4,413 | 275 | 891 |
-| Sobek | 20,854 | 504 | 16.0 | 1,100 |
-| QuickJS pure Go (modernc) | 41,433 | 375 | 13.0 | — |
-| quickjs-go (default) | 4,616 | 930 | 35.9 | 1,109 |
-| quickjs-go (check off) | 84,826 | 968 | 35.7 | 1,109 |
-| QuickJS (C) | 222,136 | 2,040 | 67.2 | 1,138 |
-| quickjs-ng (C) | 108,431 | 1,472 | 71.2 | 1,140 |
+| moejs (no copy) | 199,618 | 6,311 | 802 | 379 |
+| moejs | 191,290 | 4,665 | 291 | 891 |
+| moejs + JIT (no copy) | 227,221 | 6,185 | 680 | 379 |
+| moejs + JIT | 219,131 | 4,600 | 278 | 891 |
+| Sobek | 20,099 | 489 | 15.7 | 1,100 |
+| QuickJS pure Go (modernc) | 38,886 | 356 | 12.2 | — |
+| quickjs-go (default) | 4,484 | 921 | 34.7 | 1,109 |
+| quickjs-go (check off) | 83,105 | 952 | 34.4 | 1,108 |
+| QuickJS (C) | 223,369 | 2,041 | 66.7 | 1,138 |
+| quickjs-ng (C) | 107,677 | 1,473 | 69.4 | 1,140 |
 
-At 8 workers, JIT increases small-call throughput by 10.5% without input copying and 11.4% with copying, but reduces large agent-request throughput by 5.4% and 5.1%, respectively. Frequent Go fallbacks for dynamic property writes, iteration and builtins cost more than the compiled code saves on the agent workload. Full 1-, 8- and 32-worker tables, eight 1 MiB images and the method are in [docs/performance.md](docs/performance.md#plugin-scenarios).
+At 8 workers, JIT with tier D processed 13.8% more small requests per second than the interpreter with `ParseJSONString` and 14.6% more with `ParseJSON`. For 100k-token agent requests, JIT throughput was 2.0% lower with `ParseJSONString` and 1.4% lower with `ParseJSON`. See [the full results and method](docs/performance.md#plugin-scenarios) for 1, 8 and 32 workers, including requests with eight 1 MiB images.
 
 <p align="center">
   <img src="docs/assets/v8-bench.en.png" alt="V8 benchmark suite v7: default moejs interpreter, optional baseline JIT and tier D, and other engines">
 </p>
 
-On the [V8 benchmark suite v7](docs/performance.md#general-javascript-v8-benchmark-suite-v7), **the default interpreter scores 1,442**, **1.36× QuickJS (C)**.
+On the [V8 benchmark suite v7](docs/performance.md#general-javascript-v8-benchmark-suite-v7), **the default interpreter scores 1,399**, **1.34× QuickJS (C)**.
 
-Optional JIT: baseline **2,486 (1.72× the default interpreter)** and tier D **3,367 (2.33×)**. Build with `-tags moejs_jit` and set `MOEJS_JIT=1`; baseline also sets `MOEJS_JIT_OPT=0`, while tier D is enabled by default.
+The optional baseline JIT scores **2,356 (1.68× the default interpreter)** and JIT with tier D scores **3,188 (2.28×)**. Building with `-tags moejs_jit` enables JIT and tier D by default. Set `MOEJS_JIT_OPT=0` to use only the baseline JIT.
 
-Every engine was remeasured in the same session starting on 2026-11-29, with Go 1.27.2, CPU 10 and `GOMAXPROCS=1`. Engines run one at a time with rotating order; each score is the median-total run of 3. moejs also uses `-tags purego`. The performance document lists versions and individual program scores.
+On 2026-12-31 we ran engines one at a time on CPU 0 with `GOMAXPROCS=1`. We built the Go runners with Go 1.27.2 and added `-tags purego` for moejs. Engine order rotated over 3 rounds. Each score comes from the run with the median total. The performance document lists versions and individual program scores.
 
 | Engine | Score |
 |---|--:|
-| moejs | 1,442 |
-| moejs + JIT (baseline) | 2,486 |
-| moejs + JIT (tier D) | 3,367 |
-| go-quickjs | 1,045 |
-| modernc | 330 |
-| goant | 226 |
-| goja | 172 |
-| Sobek | 167 |
-| QuickJS (C) | 1,064 |
+| moejs | 1,399 |
+| moejs + JIT (baseline) | 2,356 |
+| moejs + JIT (tier D) | 3,188 |
+| go-quickjs | 973 |
+| modernc | 324 |
+| goant | 212 |
+| goja | 154 |
+| Sobek | 155 |
+| QuickJS (C) | 1,044 |
 
 ## Features
 
@@ -114,14 +116,13 @@ memory limit, tier D can still optimize hot loops. The JIT disables its
 object pool so Go charges each allocation. Low thresholds can spend more
 time compiling than they save, especially when scripts run once.
 
-V8 suite v7, session started on 2026-11-29: single core, 3 rounds, keeping each
-configuration's run with the median total. The default interpreter scored
-**1,442**, baseline JIT **2,486 (1.72×)**, and baseline JIT + tier D
-**3,367 (2.33×)**. Splay's score moves with GC phase. These results do
-not predict short plugin-call performance; the plugin benchmark measures
-those workloads separately.
+On 2026-12-31 we ran V8 suite v7 three times on one core and kept the
+run with the median total for each configuration. The default interpreter
+scored **1,399**, baseline JIT **2,356 (1.68×)** and JIT with tier D
+**3,188 (2.28×)**. Both ratios compare with the default interpreter.
+Splay scores vary with the GC phase.
 
-At 8 workers, JIT increases small-call throughput by 10.5% without input copying and 11.4% with copying, but reduces large agent-request throughput by 5.4% and 5.1%, respectively. Frequent Go fallbacks for dynamic property writes, iteration and builtins cost more than the compiled code saves on the agent workload. See the [guide](docs/guide.md#jit-optional)
+At 8 workers, JIT with tier D processed 13.8% more small requests per second than the interpreter with `ParseJSONString` and 14.6% more with `ParseJSON`. For 100k-token agent requests, JIT throughput was 2.0% lower with `ParseJSONString` and 1.4% lower with `ParseJSON`. See the [guide](docs/guide.md#jit-optional)
 for a runnable example.
 
 ### Passing values

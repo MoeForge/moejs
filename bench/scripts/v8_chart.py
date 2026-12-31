@@ -22,7 +22,7 @@ TEXT = {
     "en": {
         "title": "V8 benchmark suite v7",
         "subtitle": "Eight classic JavaScript programs; the total is their geometric mean, higher is better. "
-                    "Xeon E5-2699A v4 KVM guest, 2026-11-29.",
+                    "Xeon E5-2699A v4 KVM guest, 2026-12-31.",
         "embed": "Engines a Go program can embed",
         "ref": "Reference: called from C, no Go",
         "total": "Total score",
@@ -30,8 +30,8 @@ TEXT = {
         "programs": "Score per program",
         "scale": "one scale for all eight",
         "foot": [
-            "CPU 10, GOMAXPROCS=1; median-total run of 3. Go 1.27.2; moejs from the "
-            "2026-11-29 source; -tags purego.",
+            "CPU 0, GOMAXPROCS=1; median-total run of 3. Go 1.27.2; moejs from the "
+            "2026-12-31 source; -tags purego.",
             "JIT is optional: add -tags moejs_jit (on by default); baseline uses MOEJS_JIT_OPT=0, tier D uses 1.",
             "QuickJS (C) 2026-06-04, qjs shell. Versions and every score: docs/performance.md.",
         ],
@@ -41,7 +41,7 @@ TEXT = {
     "zh": {
         "title": "V8 benchmark suite v7",
         "subtitle": "V8 的经典测试集：8 个 JavaScript 程序，总分是它们得分的几何平均，越高越好。"
-                    "Xeon E5-2699A v4 KVM 虚拟机，2026-11-29。",
+                    "Xeon E5-2699A v4 KVM 虚拟机，2026-12-31。",
         "embed": "Go 程序能嵌入的引擎",
         "ref": "参考：C 直接调用，不经过 Go",
         "total": "总分",
@@ -49,7 +49,7 @@ TEXT = {
         "programs": "各程序得分",
         "scale": "8 张小图用同一比例",
         "foot": [
-            "CPU 10，逐个引擎单线程运行，3 轮取总分中位数。Go 1.27.2，moejs 为 2026-11-29 的源码，"
+            "CPU 0，逐个引擎单线程运行，3 轮取总分中位数。Go 1.27.2，moejs 为 2026-12-31 的源码，"
             "用 -tags purego 编译。",
             "JIT 为可选项：增加 -tags moejs_jit（默认开启）；baseline 使用 MOEJS_JIT_OPT=0，tier D 使用 1。",
             "QuickJS (C) 2026-06-04，使用 qjs。各引擎版本和每项得分见 docs/performance.zh_CN.md。",

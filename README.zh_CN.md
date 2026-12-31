@@ -13,7 +13,7 @@
 
 </div>
 
-moejs 支持 ES 模块、类、async/await、Proxy、BigInt 等现代 JavaScript 特性，在 test262 一致性测试集上运行的 79,385 个测试全部通过。
+moejs 支持 ES 模块、类、async/await、Proxy、BigInt 等现代 JavaScript 特性，在 test262 一致性测试集上运行的 80,971 个测试全部通过。
 
 默认构建使用纯 Go 解释器。需要时可单独开启实验性 JIT；下面分别列出两种配置的性能。
 
@@ -23,44 +23,46 @@ moejs 支持 ES 模块、类、async/await、Proxy、BigInt 等现代 JavaScript
   <img src="docs/assets/plugin-bench.zh.png" alt="moejs 默认解释器和可选 JIT 与其他引擎的插件吞吐及内存对比">
 </p>
 
-所有插件行在始于 **2026-11-29** 的同一会话中测量：Xeon E5-2699A v4 KVM，CPU 0–7，`GOMAXPROCS=8`，Go 1.26.6；吞吐取 3 轮中位数（默认 no-copy image 波动单元取全部 11 次，详见性能文档），内存取 5 次快照峰值。图和下表给出 8 并发吞吐，以及单张 8 MiB 图在 32 并发时占用的内存。`moejs` 为默认解释器；`moejs + JIT` 是可选配置，使用 `-tags moejs_jit`（默认开启 JIT），启用 tier D。no copy 行使用 `ParseJSONString`，其余 moejs 行使用 `ParseJSON`。JIT 内存包含机器码页；modernc 没有占用内存统计。
+**2026-12-31** 在 Xeon E5-2699A v4 KVM 虚拟机上测量，使用 CPU 0–7、`GOMAXPROCS=8` 和 Go 1.26.6。图表给出 8 并发下吞吐量的中位数，以及 32 并发处理单张 8 MiB 图片时 5 次内存快照的峰值。吞吐量通常取 3 轮中位数，使用 `ParseJSON` 的 JIT 行在单张 8 MiB 图片上取全部 11 次测量的中位数。
+
+`moejs` 使用默认解释器，`moejs + JIT` 使用 `-tags moejs_jit` 并启用 tier D。标有 “no copy” 的行用 `ParseJSONString` 直接读取调用方的字符串。其他 moejs 行用 `ParseJSON` 直接读取字节，只复制需要保留的字符串数据。JIT 内存包含机器码页。modernc 没有占用内存统计。
 
 | Engine | 小请求/秒 | agent 请求/秒 | 8 MiB 图请求/秒 | 32 并发内存（MiB） |
 |---|--:|--:|--:|--:|
-| moejs (no copy) | 209,123 | 5,969 | 566 | 379 |
-| moejs | 195,739 | 4,651 | 275 | 1,147 |
-| moejs + JIT (no copy) | 231,033 | 5,649 | 574 | 379 |
-| moejs + JIT | 218,101 | 4,413 | 275 | 891 |
-| Sobek | 20,854 | 504 | 16.0 | 1,100 |
-| QuickJS pure Go (modernc) | 41,433 | 375 | 13.0 | — |
-| quickjs-go (default) | 4,616 | 930 | 35.9 | 1,109 |
-| quickjs-go (check off) | 84,826 | 968 | 35.7 | 1,109 |
-| QuickJS (C) | 222,136 | 2,040 | 67.2 | 1,138 |
-| quickjs-ng (C) | 108,431 | 1,472 | 71.2 | 1,140 |
+| moejs (no copy) | 199,618 | 6,311 | 802 | 379 |
+| moejs | 191,290 | 4,665 | 291 | 891 |
+| moejs + JIT (no copy) | 227,221 | 6,185 | 680 | 379 |
+| moejs + JIT | 219,131 | 4,600 | 278 | 891 |
+| Sobek | 20,099 | 489 | 15.7 | 1,100 |
+| QuickJS pure Go (modernc) | 38,886 | 356 | 12.2 | — |
+| quickjs-go (default) | 4,484 | 921 | 34.7 | 1,109 |
+| quickjs-go (check off) | 83,105 | 952 | 34.4 | 1,108 |
+| QuickJS (C) | 223,369 | 2,041 | 66.7 | 1,138 |
+| quickjs-ng (C) | 107,677 | 1,473 | 69.4 | 1,140 |
 
-8 并发时，JIT 让小调用的吞吐提高 10.5%（不拷贝输入）和 11.4%（拷贝输入），但让大型 agent 请求的吞吐分别降低 5.4% 和 5.1%。agent 负载频繁回退到 Go，处理动态属性写入、迭代和 builtin，这些开销超过了机器码节省的时间。完整的 1、8、32 并发表、8 张 1 MiB 图结果和方法见 [docs/performance.zh_CN.md](docs/performance.zh_CN.md#插件场景)。
+8 并发时，启用 tier D 的 JIT 比默认解释器每秒多处理 13.8%（`ParseJSONString`）和 14.6%（`ParseJSON`）的小请求。对于 10 万 token 的 agent 请求，JIT 吞吐量分别降低 2.0%（`ParseJSONString`）和 1.4%（`ParseJSON`）。完整的 1、8、32 并发表、8 张 1 MiB 图结果和方法见 [docs/performance.zh_CN.md](docs/performance.zh_CN.md#插件场景)。
 
 <p align="center">
   <img src="docs/assets/v8-bench.zh.png" alt="V8 benchmark suite v7：moejs 默认解释器、可选 baseline JIT、tier D 及其他引擎">
 </p>
 
-在 [V8 benchmark suite v7](docs/performance.zh_CN.md#通用-javascriptv8-benchmark-suite-v7) 上，**默认解释器得分为 1,442**，是 QuickJS (C) 的 **1.36 倍**。
+在 [V8 benchmark suite v7](docs/performance.zh_CN.md#通用-javascriptv8-benchmark-suite-v7) 上，**默认解释器得分为 1,399**，是 QuickJS (C) 的 **1.34 倍**。
 
-可选 JIT：baseline **2,486（默认解释器的 1.72×）**，tier D **3,367（2.33×）**。使用 `-tags moejs_jit` 和 `MOEJS_JIT=1`；baseline 另设 `MOEJS_JIT_OPT=0`，tier D 默认开启。
+可选的 baseline JIT 得分 **2,356（默认解释器的 1.68×）**，启用 tier D 后得分 **3,188（2.28×）**。使用 `-tags moejs_jit` 构建时，JIT 和 tier D 默认开启。设置 `MOEJS_JIT_OPT=0` 可仅使用 baseline JIT。
 
-所有引擎在始于 2026-11-29 的同一会话中重测，Go 1.27.2，CPU 10，`GOMAXPROCS=1`；每次只跑一个引擎，轮换顺序，保留 3 轮中总分居中的那轮。moejs 同时使用 `-tags purego`。各程序得分和版本见性能文档。
+2026-12-31 在 CPU 0 上逐个运行引擎，设置 `GOMAXPROCS=1`。Go 程序用 Go 1.27.2 构建，moejs 另加 `-tags purego`。每轮轮换引擎顺序，取 3 轮中总分居中的一轮。各程序得分和版本见性能文档。
 
 | Engine | 得分 |
 |---|--:|
-| moejs | 1,442 |
-| moejs + JIT (baseline) | 2,486 |
-| moejs + JIT (tier D) | 3,367 |
-| go-quickjs | 1,045 |
-| modernc | 330 |
-| goant | 226 |
-| goja | 172 |
-| Sobek | 167 |
-| QuickJS (C) | 1,064 |
+| moejs | 1,399 |
+| moejs + JIT (baseline) | 2,356 |
+| moejs + JIT (tier D) | 3,188 |
+| go-quickjs | 973 |
+| modernc | 324 |
+| goant | 212 |
+| goja | 154 |
+| Sobek | 155 |
+| QuickJS (C) | 1,044 |
 
 ## 功能
 
@@ -104,12 +106,12 @@ JIT 不支持启用 hardened runtime 的 macOS 应用和 iOS。
 设置内存限制后，D 层仍可优化热点循环。JIT 会禁用对象池，由 Go 逐次计入
 分配的内存。阈值过低时，编译开销可能超过执行节省的时间，尤其是只运行一次的脚本。
 
-V8 suite v7，测量会话始于 2026-11-29：单核，3 轮，保留每个配置总分居中的那轮。
-默认解释器得分 **1,442**，baseline JIT **2,486（1.72×）**，
-baseline JIT + tier D **3,367（2.33×）**。Splay 得分随 GC 阶段变化。
-这些结果不代表短插件调用的收益；插件基准单独测量了这些负载。
+2026-12-31 在单核上运行了 3 轮 V8 suite v7，每个配置取总分居中的一轮。
+默认解释器得分 **1,399**，baseline JIT 得分 **2,356（1.68×）**，
+启用 tier D 后得分 **3,188（2.28×）**。倍数均以默认解释器为基准。
+Splay 的得分会随 GC 阶段变化。
 
-8 并发时，JIT 让小调用的吞吐提高 10.5%（不拷贝输入）和 11.4%（拷贝输入），但让大型 agent 请求的吞吐分别降低 5.4% 和 5.1%。agent 负载频繁回退到 Go，处理动态属性写入、迭代和 builtin，这些开销超过了机器码节省的时间。
+8 并发时，启用 tier D 的 JIT 比默认解释器每秒多处理 13.8%（`ParseJSONString`）和 14.6%（`ParseJSON`）的小请求。对于 10 万 token 的 agent 请求，JIT 吞吐量分别降低 2.0%（`ParseJSONString`）和 1.4%（`ParseJSON`）。
 可运行的示例见 [guide](docs/guide.zh_CN.md#jit可选)。
 
 ### 和 Go 之间传值
