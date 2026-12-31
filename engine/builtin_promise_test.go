@@ -5,6 +5,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/MoeForge/moejs/compiler"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -343,6 +344,50 @@ func TestPromiseHostAPI(t *testing.T) {
 	assert.Equal(t, PromiseFulfilled, state)
 	assert.Equal(t, IntValue(7), v)
 	assert.Equal(t, []string{"0:7", "1:7", "2:7"}, order)
+}
+
+func TestMarkPromiseHandled(t *testing.T) {
+	SetCompiler(compiler.Hook{})
+	t.Cleanup(func() { SetCompiler(nil) })
+	r := NewRealm()
+	type event struct {
+		p  *Object
+		op PromiseRejectionOperation
+	}
+	var events []event
+	r.SetPromiseRejectionTracker(func(p *Object, op PromiseRejectionOperation) {
+		events = append(events, event{p, op})
+	})
+	r.HoldJobs()
+	value, err := r.EvalScript("promise.js", `
+		const result = Promise.reject(42);
+		Object.defineProperty(result, "constructor", {
+			get() { throw Error("constructor should never be read"); }
+		});
+		result;
+	`)
+	require.NoError(t, err)
+	rejected := value.AsObject()
+	require.True(t, r.MarkPromiseHandled(rejected))
+	require.True(t, r.MarkPromiseHandled(rejected))
+	state, result, _ := rejected.PromiseResult()
+	assert.Equal(t, PromiseRejected, state)
+	assert.Equal(t, 42.0, result.AsNumber())
+
+	pending := r.newPromise()
+	require.True(t, r.MarkPromiseHandled(pending))
+	r.rejectPromise(pending, IntValue(43))
+	fulfilled := r.newPromise()
+	r.resolvePromise(fulfilled, IntValue(44))
+	require.True(t, r.MarkPromiseHandled(fulfilled))
+	assert.False(t, r.MarkPromiseHandled(nil))
+	assert.False(t, r.MarkPromiseHandled(r.NewObject()))
+	require.Equal(t, []event{
+		{rejected, PromiseRejectionReject},
+		{rejected, PromiseRejectionHandle},
+	}, events)
+	assert.Empty(t, r.lazy.jobs.queue)
+	require.NoError(t, r.ReleaseJobs(nil))
 }
 
 // orderReactor appends its index and the result to a shared log.
