@@ -302,8 +302,9 @@ func (o *Object) Push(r *Realm, values ...Value) bool {
 			e = r.growValues(e, len(values))
 		}
 		e = append(e, values...)
+		o.markHostDirty()
 		o.setElems(e)
-		o.aux = uint32(len(e))
+		o.setArrayLen(uint32(len(e)))
 		r.bumpEpoch(o)
 		return true
 	}
@@ -320,7 +321,7 @@ func (o *Object) Push(r *Realm, values ...Value) bool {
 // storage writes no pointer word at all. A string keeps its barrier.
 func (o *Object) pushConsts(r *Realm, consts []Value) {
 	e := o.elems()
-	if o.flags&(flagHasLazy|flagShared) != 0 || o.bits&(bitInlineElems|bitLengthReadOnly|bitHasExt) != bitInlineElems ||
+	if o.flags&(flagHasLazy|flagShared|flagHostNode) != 0 || o.bits&(bitInlineElems|bitLengthReadOnly|bitHasExt) != bitInlineElems ||
 		o.class != ClassArray || int(o.aux) != len(e) || !o.IsExtensible() {
 		o.Push(r, consts...)
 		return
@@ -422,6 +423,7 @@ func (o *Object) arraySetLength(r *Realm, desc PropertyDescriptor) (bool, error)
 		if !o.applyLengthAttrs(desc, &cur) {
 			return false, nil
 		}
+		o.markHostDirty()
 		o.setArrayLen(newLen)
 		return true, nil
 	}
@@ -435,7 +437,11 @@ func (o *Object) arraySetLength(r *Realm, desc PropertyDescriptor) (bool, error)
 	if !ValidateAndApplyPropertyDescriptor(r, nil, lengthKey, o.IsExtensible(), check, &cur) {
 		return false, nil
 	}
+	oldLen := o.arrayLen()
 	ok := o.truncate(r, newLen)
+	if ok || o.arrayLen() != oldLen {
+		o.markHostDirty()
+	}
 	if !newWritable {
 		o.setLengthReadOnly()
 	}

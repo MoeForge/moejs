@@ -532,7 +532,7 @@ func (r *Realm) setPropSlow(o *Object, key PropertyKey, v Value, e *ICEntry) err
 		*e, *w = *w, *e
 		p.hits++
 		if s == o.shape {
-			if e.Epoch == r.protoEpoch {
+			if e.Epoch == r.protoEpoch && o.flags&flagHostNode == 0 {
 				o.slots[e.Slot()] = v
 				return nil
 			}
@@ -587,7 +587,7 @@ func (r *Realm) setPropPolyMiss(o *Object, key PropertyKey, v Value, e *ICEntry,
 			if s := w.Shape; s == o.shape || s != nil && s.parent == o.shape {
 				*e, *w = *w, *e
 				p.hits++
-				if s == o.shape && e.Epoch == r.protoEpoch {
+				if s == o.shape && e.Epoch == r.protoEpoch && o.flags&flagHostNode == 0 {
 					o.slots[e.Slot()] = v
 					return nil
 				}

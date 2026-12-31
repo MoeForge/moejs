@@ -434,6 +434,7 @@ func jitSetProp(L *Lower, adds bool) bool {
 	m.Load(w64, r2, joMem(r0, joObjShape))
 	m.BranchCmpMem(masm.Ne, w64, e.Offset(joICShape), r2, add)
 	L.BranchEpochNe(e.Offset(joICEpoch), r4, objMiss)
+	m.BranchTestMemImm(masm.NonZero, w8, joMem(r0, joObjFlags), int64(flagHostNode), objMiss)
 	m.Load(w32, r4, e.Offset(joICLoc))
 	joSlotOffset(L, r4)
 	m.Load(w64, r5, joMem(r0, joObjSlots))
@@ -460,7 +461,7 @@ func jitSetProp(L *Lower, adds bool) bool {
 			m.BranchCmpImm(masm.Below, w32, r5, icAdd<<24, objMiss)
 			joAddRoom(L, r0, r6, objMiss)
 			m.Load(w8, r5, joMem(r0, joObjFlags))
-			m.AndImm(w32, r5, r5, int64(flagExtensible|flagDict|flagHasLazy|flagIsPrototype|flagShared))
+			m.AndImm(w32, r5, r5, int64(flagExtensible|flagDict|flagHasLazy|flagIsPrototype|flagShared|flagHostNode))
 			m.BranchCmpImm(masm.Ne, w32, r5, int64(flagExtensible), objMiss)
 			m.Load(w8, r5, joMem(r0, joObjClass))
 			for _, c := range []Class{ClassArray, ClassString, ClassTypedArray, ClassProxy} {
@@ -478,6 +479,7 @@ func jitSetProp(L *Lower, adds bool) bool {
 		// A store through the polyIC's entry for o's shape (setPropSlow's
 		// hit on it: the slot it names, its depth ignored).
 		m.Bind(poly)
+		m.BranchTestMemImm(masm.NonZero, w8, joMem(r0, joObjFlags), int64(flagHostNode), objMiss)
 		joPolyProbe(L, ic, objMiss)
 		m.Load(w32, r5, joMem(r3, joICLoc))
 		joSlotOffset(L, r5)
@@ -500,6 +502,9 @@ func jitSetProp(L *Lower, adds bool) bool {
 // or evicts an entry, a setter): setPropSlow then runs.
 func jitSetPropLight(r *Realm, s *jitSite, a, b Value, _ uint64, icBase uint32) (Value, bool) {
 	o, v := a.AsObject(), b
+	if o.flags&flagHostNode != 0 {
+		return Value{}, false
+	}
 	e := &r.ic[icBase+s.x>>16]
 	key := s.meta.keys[uint16(s.x)]
 	sh := e.Shape
@@ -575,6 +580,9 @@ func jitAddsHere(r *Realm, e *ICEntry, s *Shape, key PropertyKey, o *Object) boo
 // barrier.
 func jitStoreSlotLight(_ *Realm, _ *jitSite, a, b Value, arg uint64, _ uint32) (Value, bool) {
 	o := a.AsObject()
+	if o.flags&flagHostNode != 0 {
+		return Value{}, false
+	}
 	*(*Value)(unsafe.Add(unsafe.Pointer(unsafe.SliceData(o.slots)), arg)) = b
 	return Value{}, true
 }
@@ -587,7 +595,7 @@ func jitStoreSlotLight(_ *Realm, _ *jitSite, a, b Value, arg uint64, _ uint32) (
 // in.B in the room they have.
 func jitAppendSlotLight(r *Realm, s *jitSite, a, b Value, _ uint64, icBase uint32) (Value, bool) {
 	o := a.AsObject()
-	if len(o.slots) == cap(o.slots) {
+	if o.flags&flagHostNode != 0 || len(o.slots) == cap(o.slots) {
 		return Value{}, false
 	}
 	o.shape = r.ic[icBase+s.x>>16].Shape

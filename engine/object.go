@@ -304,8 +304,44 @@ func (o *Object) funcData() *FunctionData {
 // arrayLen returns the length of a ClassArray object.
 func (o *Object) arrayLen() uint32 { return o.aux }
 
-// setArrayLen sets the length of a ClassArray object.
-func (o *Object) setArrayLen(n uint32) { o.aux = n }
+// setArrayLen sets the length of a ClassArray object, clearing any nil-slice
+// origin marker so later length mutations (such as push followed by pop) no
+// longer export as the original Go nil slice.
+func (o *Object) setArrayLen(n uint32) {
+	if o.flags&flagHostNode == 0 && o.hostSliceKind() == hostSliceNil {
+		o.setHostSliceKind(0)
+	}
+	o.aux = n
+}
+
+// markHostDirty permanently detaches a host node (or a materialized nested
+// json.RawMessage container/descendant) from its Go origin after an explicit
+// successful JS write, deletion, or array length mutation.
+func (o *Object) markHostDirty() {
+	if o.flags&flagHostNode == 0 {
+		return
+	}
+	k := o.pkind
+	if k == kindRawState || k == kindRawChild {
+		if rs := (*rawState)(o.extPayload()); rs != nil {
+			rs.dirty = true
+		}
+	}
+	o.flags &^= flagHostNode
+	if o.class == ClassObject {
+		o.clearPayload()
+		return
+	}
+	if k == kindRawState || k == kindRawChild || k == kindHostSliceSnap {
+		o.clearPayload()
+	}
+	if o.hostSliceKind() != 0 {
+		o.setHostSliceKind(0)
+		if cap(o.slots) == 0 {
+			o.slots = nil
+		}
+	}
+}
 
 // lengthWritable reports whether the length of a ClassArray object is
 // writable.
@@ -439,7 +475,7 @@ func (o *Object) Proto() *Object { return o.shape.proto }
 // inlinable.
 func (o *Object) Internal() (v any) {
 	k, p := o.pkind, o.ext
-	if k == 0 || o.flags&flagHostNode != 0 && o.class == ClassObject {
+	if k == 0 || o.flags&flagHostNode != 0 && (o.class == ClassObject || k == kindRawState || k == kindRawChild || k == kindHostSliceSnap) {
 		return nil
 	}
 	if o.bits&bitHasExt != 0 {
@@ -779,6 +815,7 @@ func (o *Object) lookupNamed(key PropertyKey) (*Value, uint8, bool) {
 
 // addNamed appends a named property that is known to be absent.
 func (o *Object) addNamed(r *Realm, key PropertyKey, cell propCell) {
+	o.markHostDirty()
 	if o.flags&flagDict == 0 {
 		if o.shape.count < maxShapeProps {
 			o.shape = o.shape.addProperty(r, key, cell.attrs)
@@ -884,6 +921,7 @@ func (o *Object) addOwnedNamed(r *Realm, key PropertyKey, cell propCell) {
 
 // replaceNamed overwrites a named property that is known to be present.
 func (o *Object) replaceNamed(r *Realm, key PropertyKey, cell propCell) {
+	o.markHostDirty()
 	if o.flags&flagDict == 0 {
 		slot, attrs, _ := o.shape.Lookup(key)
 		o.slots[slot] = cell.value
@@ -921,6 +959,7 @@ const (
 
 // removeNamed deletes a named property that is known to be present.
 func (o *Object) removeNamed(r *Realm, key PropertyKey) {
+	o.markHostDirty()
 	if o.flags&flagDict == 0 {
 		slot, _, _ := o.shape.Lookup(key)
 		if slot == o.shape.count-1 {
@@ -1086,6 +1125,10 @@ func (o *Object) sparseMap() map[uint32]propCell {
 
 // addIndex stores an absent indexed property.
 func (o *Object) addIndex(r *Realm, i uint32, cell propCell) {
+	o.markHostDirty()
+	if o.flags&flagHostNode == 0 && o.hostSliceKind() == hostSliceNil {
+		o.setHostSliceKind(0)
+	}
 	if o.class == ClassArray && i >= o.aux {
 		o.aux = i + 1
 	}
@@ -1141,6 +1184,7 @@ func growWithHoles(elements []Value, n int) []Value {
 
 // replaceIndex overwrites a present indexed property.
 func (o *Object) replaceIndex(r *Realm, i uint32, cell propCell) {
+	o.markHostDirty()
 	if int64(i) < int64(o.elemLen()) && !o.elems()[i].IsHole() {
 		if cell.attrs == o.elementAttrs() {
 			o.elems()[i] = cell.value
@@ -1160,6 +1204,7 @@ func (o *Object) replaceIndex(r *Realm, i uint32, cell propCell) {
 
 // removeIndex deletes a present indexed property.
 func (o *Object) removeIndex(r *Realm, i uint32) {
+	o.markHostDirty()
 	if int64(i) < int64(o.elemLen()) && !o.elems()[i].IsHole() {
 		o.elems()[i] = Hole()
 		if int(i) == o.elemLen()-1 {
@@ -1366,6 +1411,7 @@ func (o *Object) Set(r *Realm, key PropertyKey, v Value, receiver Value) (bool, 
 			if i := key.Index(); int64(i) < int64(o.elemLen()) && o.class != ClassString {
 				if !o.elems()[i].IsHole() && o.flags&flagFrozen == 0 {
 					o.elems()[i] = v
+					o.markHostDirty()
 					if o.pkind == payloadKind(kindArgumentsEnv) {
 						o.setLazyArgument(i, v)
 					}
@@ -1383,6 +1429,7 @@ func (o *Object) Set(r *Realm, key PropertyKey, v Value, receiver Value) (bool, 
 						return false, nil
 					}
 					*p = v
+					o.markHostDirty()
 					return true, nil
 				}
 				ownMiss = !ok && o.flags&flagHasLazy == 0 && (o.class == ClassObject || o.class == ClassArray || o.class == ClassFunction)
@@ -1503,6 +1550,7 @@ func (o *Object) setAbsentIndex(r *Realm, i uint32, v Value) bool {
 	} else {
 		o.setElems(r.appendValue(o.elems(), v))
 	}
+	o.markHostDirty()
 	r.bumpEpoch(o)
 	return true
 }

@@ -3,6 +3,7 @@ package tests
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -55,13 +56,15 @@ func TestRawJSONArguments(t *testing.T) {
 	require.NoError(t, rt.Unmarshal(res, &out))
 	assert.Equal(t, `{"step":1,"ids":[1,2]}`, string(out.State))
 
-	// The argument the hook read is a snapshot export now; the members it
-	// never read are the host's RawMessages.
+	// Reading ctx.task.status does
+	// not mutate ctx, so ToGo(arg) preserves the original Go map and its
+	// untouched json.RawMessage members.
 	g, err := rt.ToGo(arg)
 	require.NoError(t, err)
 	m := g.(map[string]any)
+	assert.Equal(t, reflect.ValueOf(ctx).Pointer(), reflect.ValueOf(m).Pointer())
 	assert.Equal(t, body, m["body"])
-	assert.Equal(t, map[string]any{"status": "running", "id": int64(7)}, m["task"])
+	assert.Equal(t, ctx["task"], m["task"])
 	rt.ReleaseCallData()
 
 	arg, err = rt.FromGo(ctx)

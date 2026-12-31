@@ -281,7 +281,7 @@ const maxConcatLength = 1 << 27
 // with no sparse elements, end is within its length, and nothing on its
 // prototype chain has indexed properties.
 func fillableArray(o *Object, end int64) bool {
-	if o.class != ClassArray || o.flags&(flagExtensible|flagHasLazy) != flagExtensible || o.dictTable() != nil && o.dictTable().sparse != nil {
+	if o.class != ClassArray || o.flags&(flagExtensible|flagHasLazy|flagHostNode) != flagExtensible || o.dictTable() != nil && o.dictTable().sparse != nil {
 		return false
 	}
 	return end <= int64(o.arrayLen()) && indexFreeProtos(o)
@@ -291,7 +291,7 @@ func fillableArray(o *Object, end int64) bool {
 // rewritten in place: extensible, not sealed, frozen or shared, writable
 // length.
 func mutableArray(o *Object) bool {
-	return plainArray(o) && o.flags&(flagSealed|flagFrozen|flagShared|flagExtensible) == flagExtensible && o.lengthWritable()
+	return plainArray(o) && o.flags&(flagSealed|flagFrozen|flagShared|flagHostNode|flagExtensible) == flagExtensible && o.lengthWritable()
 }
 
 // relativeIndex clamps ToIntegerOrInfinity(v) into [0, length], counting

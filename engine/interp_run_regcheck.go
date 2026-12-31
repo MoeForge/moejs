@@ -500,7 +500,7 @@ func (r *Realm) run(fi int, fd *FunctionData, base int, env *Env, this Value, ca
 			if t.IsObject() {
 				o := t.AsObject()
 				e := ev.ic(r, int(x>>16)) // below ICCount, in r.ic (frameEnv.ic)
-				if o.shape == e.Shape && r.protoEpoch == e.Epoch {
+				if o.shape == e.Shape && r.protoEpoch == e.Epoch && o.flags&flagHostNode == 0 {
 					if icCensus {
 						censusHit(ev.fd.code, bytecode.Op(w), x, ipc, o.shape)
 					}
@@ -618,7 +618,7 @@ func (r *Realm) run(fi int, fd *FunctionData, base int, env *Env, this Value, ca
 			if o.IsObject() && k.isScalar() {
 				obj := o.AsObject()
 				f := k.scalarFloat()
-				if i := int(f); float64(i) == f && obj.class == ClassArray && uint(i) < uint(obj.inlineElems().n) && obj.flags&(flagFrozen|flagShared|flagHasLazy) == 0 {
+				if i := int(f); float64(i) == f && obj.class == ClassArray && uint(i) < uint(obj.inlineElems().n) && obj.flags&(flagFrozen|flagShared|flagHasLazy|flagHostNode) == 0 {
 					if p := obj.inlineElems().at(i); !p.IsHole() {
 						*p = v
 						continue
