@@ -268,6 +268,9 @@ func hostMap[V any](js *jsonStringifier, h *hostHeap, m map[string]V, depth int,
 		if i > 0 {
 			js.sb.WriteASCII(',')
 		}
+		if err = js.checkOutputBytes(int64(len(seg[i].k)) + 2); err != nil {
+			break
+		}
 		js.sb.WriteASCII('"')
 		if err = js.quoteASCII(seg[i].k); err != nil {
 			break
@@ -308,6 +311,9 @@ func hostMap[V any](js *jsonStringifier, h *hostHeap, m map[string]V, depth int,
 // of strings stops at the first string past the limit, which tick,
 // counting strings rather than bytes, does not see.
 func (js *jsonStringifier) quoteGo(g string) error {
+	if err := js.checkOutputBytes(int64(len(g)) + 2); err != nil {
+		return err
+	}
 	i := jsonScan(g, 0, swarMSB)
 	plain := i == len(g)
 	if !plain && (g[i] >= 0x80 || !isASCII(g[i:])) && !(js.raw && utf8.ValidString(g)) {

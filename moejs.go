@@ -131,6 +131,10 @@ var (
 	// nesting is too deep (more than 10000 levels)". (Unmarshal's limits
 	// wrap ErrTooLarge instead.)
 	ErrTooDeep = engine.ErrTooDeep
+	// ErrOutputLimit is what errors.Is finds in the RangeError returned when
+	// AppendJSON, AppendJSONWith, or ToGo exceeds Options.MaxOutputBytes or
+	// Options.MaxToGoNodes.
+	ErrOutputLimit = engine.ErrOutputLimit
 )
 
 // The errors of RunScript, Load and Link given nil, what a failed

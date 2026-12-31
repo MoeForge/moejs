@@ -380,6 +380,9 @@ func (p *jsonParser) plain(lit string) (*String, error) {
 //
 // GC safety: as in isASCII, the []byte view of str is read-only and local.
 func (js *jsonStringifier) quoteASCII(str string) error {
+	if err := js.checkOutputBytes(int64(len(str))); err != nil {
+		return err
+	}
 	sb := &js.sb
 	if len(str) < 16 { // most keys and many values: bytes are quicker
 		run := 0
@@ -399,6 +402,9 @@ func (js *jsonStringifier) quoteASCII(str string) error {
 	for base := 0; base < len(str); base += interruptStride {
 		end := min(base+interruptStride, len(str))
 		if base > 0 {
+			if err := js.checkOutputBytes(0); err != nil {
+				return err
+			}
 			if err := js.r.CheckInterrupt(); err != nil {
 				return err
 			}
@@ -481,6 +487,9 @@ func (js *jsonStringifier) quoteUTF16(u []uint16) error {
 // quoteUTF8 is quoteUTF16 for AppendJSON: it encodes the units as UTF-8
 // into sb.b, which a raw stringifier always has (AppendJSON).
 func (js *jsonStringifier) quoteUTF8(u []uint16) error {
+	if err := js.checkOutputBytes(int64(len(u))); err != nil {
+		return err
+	}
 	sb := &js.sb
 	b := slices.Grow(sb.b, len(u)+len(u)/2+1)
 	for i := 0; i < len(u); i++ {
@@ -560,14 +569,22 @@ func (r *Realm) AppendJSONWith(dst []byte, v Value, opts JSONOptions) ([]byte, b
 }
 
 func (r *Realm) appendJSON(dst []byte, v Value, strict bool) ([]byte, bool, error) {
+	maxBytes := r.MaxOutputBytes()
 	js := jsonStringifier{r: r, raw: true, strict: strict}
-	out := slices.Grow(dst, max(256, int(r.jsonSizeHint)+int(r.jsonSizeHint)/8))
+	hint := max(256, int(r.jsonSizeHint)+int(r.jsonSizeHint)/8)
+	if maxBytes > 0 && int64(hint) > maxBytes {
+		hint = int(maxBytes)
+	}
+	out := slices.Grow(dst, hint)
 	js.sb.b = out[len(out):]
 	js.inDst = unsafe.SliceData(out) == unsafe.SliceData(dst)
 	if ok, err := js.serialize(v); !ok {
 		return dst, false, err
 	}
 	b := js.sb.b
+	if maxBytes > 0 && int64(len(b)) > maxBytes {
+		return dst, false, r.outputLimitError("JSON output exceeds byte limit (%d)", maxBytes)
+	}
 	r.jsonSizeHint = int32(len(b))
 	switch {
 	case unsafe.SliceData(b) == unsafe.SliceData(out[len(out):]):
